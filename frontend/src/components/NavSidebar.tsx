@@ -1,9 +1,10 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { Shield, Activity, AlertTriangle, HelpCircle, TrendingUp, Zap, CheckSquare, LogOut, UserCircle, Bot } from 'lucide-react';
+import { Shield, Activity, AlertTriangle, HelpCircle, TrendingUp, Zap, CheckSquare, LogOut, UserCircle, Bot, HeartPulse } from 'lucide-react';
 import { cn } from '../lib/utils';
 
 const navItems = [
+  { path: '/my-network', label: 'My Network Health', icon: HeartPulse },
   { path: '/', label: 'Live Feed', icon: Activity },
   { path: '/breakdown', label: 'Attack Breakdown', icon: Shield },
   { path: '/alerts', label: 'Alert Console', icon: AlertTriangle },

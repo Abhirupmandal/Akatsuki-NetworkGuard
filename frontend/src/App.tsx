@@ -9,6 +9,7 @@ import { Trends } from './pages/Trends';
 import { AccelerationProof } from './pages/AccelerationProof';
 import { Validation } from './pages/Validation';
 import { SocAgents } from './pages/SocAgents';
+import { ClientPortal } from './pages/ClientPortal';
 import { Login } from './pages/Login';
 import { getApiUrl, getAuthHeaders } from './config';
 
@@ -57,6 +58,7 @@ function App() {
             <Route path="/acceleration" element={<AccelerationProof />} />
             <Route path="/validation" element={<Validation />} />
             <Route path="/soc-agents" element={<SocAgents />} />
+            <Route path="/my-network" element={<ClientPortal />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>

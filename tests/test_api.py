@@ -223,3 +223,12 @@ def test_multi_agent_orchestration_mitre_headers_and_audit_chain(client):
     assert posture["audit_integrity"]["valid"] is True
     assert posture["audit_integrity"]["entries"] >= 3
 
+    # Non-technical Client Portal Summary
+    client_summary = test_client.get("/api/client/summary")
+    assert client_summary.status_code == 200
+    cs = client_summary.json()
+    assert cs["overall_status"] in ("SAFE", "CAUTION", "AT_RISK")
+    assert 0 <= cs["safety_score"] <= 100
+    assert len(cs["connections"]) > 0
+    assert "friendly_title" in cs["connections"][0]
+

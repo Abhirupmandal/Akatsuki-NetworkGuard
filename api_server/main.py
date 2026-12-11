@@ -929,6 +929,93 @@ def get_devsecops_posture():
         "auth_enforcement": "PBKDF2-HMAC-SHA256 + Bearer Session Tokens",
     }
 
+_FRIENDLY_LABELS = {
+    "BENIGN": ("Normal Web & App Traffic", "Everything looks normal for this connection."),
+    "DDoS": ("Traffic Overload / Flood", "Unusually high volume of traffic trying to slow down a service."),
+    "PortScan": ("Network Probing", "Someone is checking which doors (services) are open on the network."),
+    "BruteForce": ("Repeated Connection / Login Attempts", "Many rapid connection attempts detected; may be normal heavy browsing or password guessing."),
+    "Botnet": ("Suspicious Automated Traffic", "Traffic pattern looks like an automated background script."),
+    "WebAttack": ("Suspicious Web Request", "Unusual web request pattern aimed at an application."),
+    "Infiltration": ("Unusual Internal Movement", "Unexpected connection jumping between internal devices."),
+}
+
+@app.get("/api/client/summary")
+def get_client_summary():
+    """Plain-English network health & vulnerability summary for non-technical users."""
+    flows = get_flows(limit=50)
+    blocked_ips = _get_blocked_ips()
+
+    active_threats = [
+        f for f in flows
+        if str(f.get("predicted_label", "BENIGN")).upper() != "BENIGN"
+        and f.get("source_ip") not in blocked_ips
+    ]
+    critical_active = [f for f in active_threats if float(f.get("risk_score", 0)) >= 85]
+
+    if critical_active:
+        overall_status = "AT_RISK"
+        headline = f"Action Recommended: {len(critical_active)} high-risk connection(s) detected"
+        advice = "Click 'Protect / Block' on any flagged item below, or notify your IT security team."
+    elif active_threats:
+        overall_status = "CAUTION"
+        headline = f"Heads Up: {len(active_threats)} unusual connection(s) noticed"
+        advice = "Some traffic looks busier than usual. If you recognize the activity (like heavy browsing), no action is needed."
+    else:
+        overall_status = "SAFE"
+        headline = "Your Network Is Safe"
+        advice = "All monitored connections look healthy. No active threats detected."
+
+    if flows:
+        avg_risk = sum(
+            0.0 if f.get("source_ip") in blocked_ips else float(f.get("risk_score", 0))
+            for f in flows
+        ) / len(flows)
+        safety_score = round(max(0.0, min(100.0, 100.0 - avg_risk)))
+    else:
+        safety_score = 100
+
+    connections = []
+    for f in flows[:20]:
+        label = str(f.get("predicted_label", "BENIGN"))
+        risk = float(f.get("risk_score", 0))
+        is_blocked = f.get("source_ip") in blocked_ips or f.get("status") == "Isolated"
+        title, desc = _FRIENDLY_LABELS.get(
+            label,
+            ("Unusual Network Activity", "This connection behaved differently from normal baseline traffic."),
+        )
+        if is_blocked:
+            badge = "Blocked & Safe"
+        elif label.upper() == "BENIGN" or risk < 40:
+            badge = "Safe"
+        elif risk >= 85:
+            badge = "High Risk"
+        else:
+            badge = "Needs Review"
+
+        connections.append({
+            "timestamp": f.get("timestamp"),
+            "source_ip": f.get("source_ip", "Unknown"),
+            "dest_ip": f.get("dest_ip", "Unknown"),
+            "predicted_label": label,
+            "risk_score": risk,
+            "safety_pct": round(max(0.0, 100.0 - risk)),
+            "friendly_title": title,
+            "plain_explanation": desc,
+            "badge": badge,
+            "is_blocked": is_blocked,
+        })
+
+    return {
+        "overall_status": overall_status,
+        "safety_score": safety_score,
+        "headline": headline,
+        "advice": advice,
+        "total_checked": len(flows),
+        "suspicious_count": len(active_threats),
+        "protected_count": len(blocked_ips),
+        "connections": connections,
+    }
+
 @app.get("/api/graph/topology")
 def get_attack_graph_topology():
     """Return directed network attack graph with multi-hop blast radius per host."""
