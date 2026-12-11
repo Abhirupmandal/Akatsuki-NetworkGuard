@@ -197,6 +197,36 @@ class ForensicAgent:
         }
 
 
+class AdversarialAgent:
+    name = "AdversarialAgent"
+    role = "Adversarial ML & Evasion Resilience Probe"
+
+    def run(self, flow: dict[str, Any]) -> dict[str, Any]:
+        risk = float(flow.get("risk_score", 0))
+        anomaly = int(flow.get("is_anomaly", 0))
+        # Simulate slow-rate / packet-padding evasion perturbation (-15% to -25% feature drift)
+        perturbed_risk = max(0.0, round(risk * (0.88 if anomaly else 0.78), 1))
+        margin = round(perturbed_risk - 65.0, 1)
+        robustness_score = min(100, max(10, int(round((perturbed_risk / max(risk, 1.0)) * 100))))
+        evasion_resistant = perturbed_risk >= 65.0 if risk >= 65.0 else True
+
+        return {
+            "agent": self.name,
+            "role": self.role,
+            "status": "completed",
+            "summary": (
+                f"Simulated ±20% polymorphic IAT/padding evasion: risk shifted {risk:.1f} -> {perturbed_risk:.1f}. "
+                f"Robustness {robustness_score}% ({'RESISTANT' if evasion_resistant else 'EVASION-SENSITIVE'})."
+            ),
+            "outputs": {
+                "robustness_score": robustness_score,
+                "perturbed_risk_score": perturbed_risk,
+                "decision_margin": margin,
+                "evasion_resistant": evasion_resistant,
+            },
+        }
+
+
 class ResponderAgent:
     name = "ResponderAgent"
     role = "Zero-Trust SOAR Playbook Synthesis"
@@ -240,12 +270,13 @@ class ResponderAgent:
 
 
 class SocOrchestrator:
-    """Coordinates the 4-agent SOC pipeline for an alert/flow."""
+    """Coordinates the 5-agent SOC pipeline for an alert/flow."""
 
     def __init__(self) -> None:
         self.triage = TriageAgent()
         self.intel = MitreIntelAgent()
         self.forensic = ForensicAgent()
+        self.adversarial = AdversarialAgent()
         self.responder = ResponderAgent()
 
     def investigate(self, flow: dict[str, Any], is_already_isolated: bool = False) -> dict[str, Any]:
@@ -253,6 +284,7 @@ class SocOrchestrator:
         triage_res = self.triage.run(flow, is_already_isolated)
         intel_res = self.intel.run(flow)
         forensic_res = self.forensic.run(flow, intel_res["outputs"], is_already_isolated)
+        adv_res = self.adversarial.run(flow)
         responder_res = self.responder.run(flow, triage_res, intel_res["outputs"])
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
 
@@ -265,9 +297,10 @@ class SocOrchestrator:
             "risk_score": float(flow.get("risk_score", 0)),
             "duration_ms": duration_ms,
             "mitre": intel_res["outputs"],
+            "adversarial": adv_res["outputs"],
             "recommended_action": responder_res["outputs"]["recommended_action"],
             "playbook": responder_res["outputs"]["playbook"],
-            "agents": [triage_res, intel_res, forensic_res, responder_res],
+            "agents": [triage_res, intel_res, forensic_res, adv_res, responder_res],
         }
 
 

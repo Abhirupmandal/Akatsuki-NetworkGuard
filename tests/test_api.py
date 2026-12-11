@@ -162,7 +162,7 @@ def test_multi_agent_orchestration_mitre_headers_and_audit_chain(client):
     )
     headers = {"Authorization": f"Bearer {login_res.json()['token']}"}
 
-    # Run 4-agent orchestration
+    # Run 5-agent orchestration (including AdversarialAgent + Sigma/Suricata rules)
     inv_res = test_client.post(
         "/api/agents/investigate",
         json={"source_ip": "203.0.113.10", "predicted_label": "DDoS", "risk_score": 92.0},
@@ -170,9 +170,42 @@ def test_multi_agent_orchestration_mitre_headers_and_audit_chain(client):
     )
     assert inv_res.status_code == 200
     inv = inv_res.json()["investigation"]
-    assert len(inv["agents"]) == 4
+    assert len(inv["agents"]) == 5
     assert inv["mitre"]["technique_id"] == "T1498.001"
+    assert inv["adversarial"]["robustness_score"] > 0
+    assert "suricata_rule" in inv["rules"]
+    assert "sigma_yaml" in inv["rules"]
     assert inv["recommended_action"] == "ISOLATE_AND_REVOKE"
+
+    # Attack Graph & Blast Radius Simulation
+    topo = test_client.get("/api/graph/topology")
+    assert topo.status_code == 200
+    assert "nodes" in topo.json()
+
+    blast = test_client.post(
+        "/api/graph/blast-radius",
+        json={"source_ip": "192.168.1.50"},
+        headers=headers,
+    )
+    assert blast.status_code == 200
+    assert blast.json()["after_blast_radius_pct"] == 0.0
+
+    # Detection-as-Code Rule Generator
+    rule_res = test_client.post(
+        "/api/rules/generate",
+        json={"source_ip": "203.0.113.10", "predicted_label": "PortScan", "risk_score": 75.0},
+        headers=headers,
+    )
+    assert rule_res.status_code == 200
+    assert "T1046" in rule_res.json()["rules"]["suricata_rule"]
+
+    # WebSocket SOC Stream
+    with test_client.websocket_connect("/ws/soc-stream") as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "CONNECTED"
+        ws.send_text("ping")
+        pong = ws.receive_json()
+        assert pong["type"] == "PONG"
 
     # MITRE matrix & 10-pillar DevSecOps posture
     matrix = test_client.get("/api/mitre/matrix").json()["matrix"]
@@ -181,5 +214,5 @@ def test_multi_agent_orchestration_mitre_headers_and_audit_chain(client):
     posture = test_client.get("/api/devsecops/posture").json()
     assert len(posture["pillars"]) == 10
     assert posture["audit_integrity"]["valid"] is True
-    assert posture["audit_integrity"]["entries"] >= 2
+    assert posture["audit_integrity"]["entries"] >= 3
 

@@ -12,13 +12,14 @@ import threading
 import time
 from datetime import datetime, timezone
 import redis
-from fastapi import FastAPI, HTTPException, Depends, Header, Request
+from fastapi import FastAPI, HTTPException, Depends, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from pydantic import BaseModel
 from google.cloud import bigquery
 from typing import Any, Optional
 from soc_agents import SocOrchestrator, MITRE_ATTACK_KB, DEVSECOPS_PILLARS, resolve_mitre_mapping
+from soc_graph import build_attack_graph, simulate_quarantine_impact, generate_detection_rules
 
 PROJECT_ID = os.getenv("GCP_PROJECT_ID", "your-gcp-project-id")
 BIGQUERY_DATASET = os.getenv("BIGQUERY_DATASET", "networkguard_dataset")
@@ -46,6 +47,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 orchestrator = SocOrchestrator()
+WS_CLIENTS: set[WebSocket] = set()
+
+async def _broadcast_soc_event(event_type: str, payload: dict[str, Any]):
+    """Push real-time SOC events to connected WebSocket clients."""
+    if not WS_CLIENTS:
+        return
+    message = json.dumps({"type": event_type, "timestamp": datetime.now(timezone.utc).isoformat(), "data": payload})
+    stale = []
+    for ws in list(WS_CLIENTS):
+        try:
+            await ws.send_text(message)
+        except Exception:
+            stale.append(ws)
+    for ws in stale:
+        WS_CLIENTS.discard(ws)
 
 client = None
 if not USE_MOCK_DATA:
@@ -814,10 +830,13 @@ class InvestigateRequest(BaseModel):
 
 @app.post("/api/agents/investigate")
 def run_agent_investigation(req: InvestigateRequest, session: dict = Depends(require_auth)):
-    """Execute the 4-agent SOC orchestration pipeline and persist the audit trail."""
+    """Execute the 5-agent SOC orchestration pipeline and persist the audit trail."""
     flow_payload = req.model_dump() if hasattr(req, "model_dump") else req.dict()
     is_isolated = req.source_ip in _get_blocked_ips()
     result = orchestrator.investigate(flow_payload, is_already_isolated=is_isolated)
+    result["rules"] = generate_detection_rules(
+        req.source_ip, req.dest_ip, req.predicted_label, result["mitre"], req.risk_score
+    )
 
     conn = _get_db()
     conn.execute(
@@ -901,6 +920,55 @@ def get_devsecops_posture():
         "security_headers_enabled": True,
         "auth_enforcement": "PBKDF2-HMAC-SHA256 + Bearer Session Tokens",
     }
+
+@app.get("/api/graph/topology")
+def get_attack_graph_topology():
+    """Return directed network attack graph with multi-hop blast radius per host."""
+    flows = get_flows(limit=100)
+    return build_attack_graph(flows, _get_blocked_ips())
+
+class BlastRadiusRequest(BaseModel):
+    source_ip: str
+
+@app.post("/api/graph/blast-radius")
+def simulate_blast_radius(req: BlastRadiusRequest, session: dict = Depends(require_auth)):
+    """Simulate what-if quarantine impact for a candidate IP."""
+    flows = get_flows(limit=100)
+    return simulate_quarantine_impact(flows, _get_blocked_ips(), req.source_ip)
+
+class RuleGenerateRequest(BaseModel):
+    source_ip: str
+    dest_ip: str = "10.0.0.1"
+    predicted_label: str
+    risk_score: float = 80.0
+
+@app.post("/api/rules/generate")
+def generate_rules_endpoint(req: RuleGenerateRequest, session: dict = Depends(require_auth)):
+    """Synthesize Sigma YAML and Suricata IDS rules from a threat flow."""
+    mitre = resolve_mitre_mapping(req.predicted_label)
+    rules = generate_detection_rules(req.source_ip, req.dest_ip, req.predicted_label, mitre, req.risk_score)
+    _append_audit_log(session["username"], "RULE_GENERATE", req.source_ip, f"Sigma+Suricata for {mitre['technique_id']}")
+    return {"status": "success", "mitre": mitre, "rules": rules}
+
+@app.websocket("/ws/soc-stream")
+async def soc_websocket_stream(websocket: WebSocket):
+    """Real-time WebSocket telemetry stream for SOC dashboards."""
+    await websocket.accept()
+    WS_CLIENTS.add(websocket)
+    try:
+        await websocket.send_text(json.dumps({
+            "type": "CONNECTED",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "data": {"message": "NetworkGuard SOC WebSocket stream active", "clients": len(WS_CLIENTS)},
+        }))
+        while True:
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_text(json.dumps({"type": "PONG", "timestamp": datetime.now(timezone.utc).isoformat()}))
+    except WebSocketDisconnect:
+        WS_CLIENTS.discard(websocket)
+    except Exception:
+        WS_CLIENTS.discard(websocket)
 
 if __name__ == "__main__":
     import uvicorn

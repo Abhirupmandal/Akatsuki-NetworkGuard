@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { Bot, ShieldCheck, Lock, Cpu, Play, CheckCircle2, AlertTriangle, Link2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Bot, ShieldCheck, Lock, Cpu, Play, CheckCircle2, AlertTriangle, Link2, Network, FileCode2, Radio, Copy } from 'lucide-react';
 import { useApi } from '../hooks/useApi';
-import { getApiUrl, getAuthHeaders } from '../config';
+import { getApiUrl, getAuthHeaders, API_BASE_URL } from '../config';
 
 interface FlowRecord {
   source_ip: string;
@@ -29,6 +29,15 @@ interface Investigation {
   duration_ms: number;
   recommended_action: string;
   playbook: string[];
+  adversarial?: {
+    robustness_score: number;
+    perturbed_risk_score: number;
+    evasion_resistant: boolean;
+  };
+  rules?: {
+    sigma_yaml: string;
+    suricata_rule: string;
+  };
   mitre: {
     tactic_id: string;
     tactic: string;
@@ -44,15 +53,35 @@ interface Investigation {
 export const SocAgents: React.FC = () => {
   const { data: flows } = useApi<FlowRecord[]>('/api/flows', 'flow_risk_scores', 5000);
   const { data: mitreData } = useApi<{ matrix: any[]; total_mapped_detections: number }>('/api/mitre/matrix', 'mitre_matrix', 5000);
-  const { data: posture } = useApi<{ pillars: any[]; audit_integrity: { valid: boolean; entries: number; head_hash?: string } }>('/api/devsecops/posture', 'devsecops_posture', 5000);
+  const { data: posture } = useApi<{ pillars: any[]; audit_integrity: { valid: boolean; entries: number } }>('/api/devsecops/posture', 'devsecops_posture', 5000);
   const { data: auditData, mutate: refreshAudit } = useApi<{ logs: any[] }>('/api/audit/logs?limit=8', 'audit_logs', 5000);
+  const { data: graphData, mutate: refreshGraph } = useApi<{ nodes: any[]; edges: any[]; summary: any }>('/api/graph/topology', 'graph_topology', 5000);
 
   const threatFlows = (flows || []).filter(f => f.predicted_label !== 'BENIGN');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [running, setRunning] = useState(false);
   const [activeInv, setActiveInv] = useState<Investigation | null>(null);
+  const [blastSim, setBlastSim] = useState<any | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [copiedRule, setCopiedRule] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [containmentMsg, setContainmentMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const wsUrl = API_BASE_URL.replace(/^http/, 'ws').replace(/\/$/, '') + '/ws/soc-stream';
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => setWsConnected(false);
+      ws.onerror = () => setWsConnected(false);
+    } catch {
+      setWsConnected(false);
+    }
+    return () => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+    };
+  }, []);
 
   const targetFlow = threatFlows[selectedIdx] || threatFlows[0];
 
@@ -61,16 +90,25 @@ export const SocAgents: React.FC = () => {
     setRunning(true);
     setErrorMsg(null);
     setContainmentMsg(null);
+    setBlastSim(null);
     try {
-      const res = await fetch(getApiUrl('/api/agents/investigate'), {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify(targetFlow),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.detail || `HTTP ${res.status}`);
-      setActiveInv(json.investigation);
-      await refreshAudit();
+      const [invRes, blastRes] = await Promise.all([
+        fetch(getApiUrl('/api/agents/investigate'), {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify(targetFlow),
+        }),
+        fetch(getApiUrl('/api/graph/blast-radius'), {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ source_ip: targetFlow.source_ip }),
+        }),
+      ]);
+      const invJson = await invRes.json();
+      if (!invRes.ok) throw new Error(invJson.detail || `HTTP ${invRes.status}`);
+      setActiveInv(invJson.investigation);
+      if (blastRes.ok) setBlastSim(await blastRes.json());
+      await Promise.all([refreshAudit(), refreshGraph()]);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Agent orchestration failed');
     } finally {
@@ -94,10 +132,16 @@ export const SocAgents: React.FC = () => {
       const json = await res.json();
       if (!res.ok) throw new Error(json.detail || `HTTP ${res.status}`);
       setContainmentMsg(json.message);
-      await refreshAudit();
+      await Promise.all([refreshAudit(), refreshGraph()]);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Containment execution failed');
     }
+  };
+
+  const copyText = (label: string, text: string) => {
+    navigator.clipboard?.writeText(text);
+    setCopiedRule(label);
+    setTimeout(() => setCopiedRule(null), 1500);
   };
 
   return (
@@ -107,34 +151,42 @@ export const SocAgents: React.FC = () => {
           <div className="flex items-center gap-2">
             <Bot className="w-6 h-6 text-low" />
             <h1 className="text-2xl font-bold text-textMain tracking-tight">
-              Multi-Agent SOC, MITRE ATT&amp;CK &amp; DevSecOps
+              Autonomous SOC, Attack Graph &amp; DevSecOps
             </h1>
           </div>
           <p className="text-textMuted text-sm mt-1">
-            4-Agent Autonomous Investigation Pipeline · MITRE ATT&amp;CK v15 / D3FEND · 10-Pillar DevSecOps Posture
+            5-Agent Orchestration · Adversarial ML Probe · Lateral Movement Blast Radius · Sigma/Suricata Rules · 10-Pillar DevSecOps
           </p>
         </div>
-        {posture?.audit_integrity && (
-          <span className={`inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded border ${
-            posture.audit_integrity.valid
-              ? 'bg-benign/10 text-benign border-benign/30'
-              : 'bg-critical/10 text-critical border-critical/30'
+        <div className="flex items-center gap-2">
+          <span className={`inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1.5 rounded border ${
+            wsConnected ? 'bg-benign/10 text-benign border-benign/30' : 'bg-surface text-textMuted border-border'
           }`}>
-            <Link2 className="w-3.5 h-3.5" />
-            AUDIT CHAIN: {posture.audit_integrity.valid ? 'VERIFIED' : 'BROKEN'} ({posture.audit_integrity.entries} entries)
+            <Radio className="w-3.5 h-3.5" />
+            WS: {wsConnected ? 'STREAMING' : 'STANDBY'}
           </span>
-        )}
+          {posture?.audit_integrity && (
+            <span className={`inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded border ${
+              posture.audit_integrity.valid
+                ? 'bg-benign/10 text-benign border-benign/30'
+                : 'bg-critical/10 text-critical border-critical/30'
+            }`}>
+              <Link2 className="w-3.5 h-3.5" />
+              AUDIT CHAIN: {posture.audit_integrity.valid ? 'VERIFIED' : 'BROKEN'} ({posture.audit_integrity.entries})
+            </span>
+          )}
+        </div>
       </header>
 
-      {/* Multi-Agent Orchestrator */}
+      {/* 5-Agent Orchestrator */}
       <section className="bg-surface border border-border rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-textMain flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-low" /> Autonomous SOC Agent Pipeline
+              <Cpu className="w-4 h-4 text-low" /> 5-Agent Autonomous SOC Pipeline
             </h2>
             <p className="text-xs text-textMuted mt-0.5">
-              TriageAgent → MitreIntelAgent → ForensicAgent → ResponderAgent
+              TriageAgent → MitreIntelAgent → ForensicAgent → AdversarialAgent → ResponderAgent
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -155,7 +207,7 @@ export const SocAgents: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-low/15 text-low border border-low/30 hover:bg-low/25 disabled:opacity-50"
             >
               <Play className="w-3.5 h-3.5" />
-              {running ? 'Orchestrating...' : 'Run 4-Agent Investigation'}
+              {running ? 'Orchestrating...' : 'Run 5-Agent Investigation'}
             </button>
           </div>
         </div>
@@ -173,7 +225,7 @@ export const SocAgents: React.FC = () => {
 
         {activeInv && (
           <div className="space-y-4 pt-2">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
               {activeInv.agents.map((step, idx) => (
                 <div key={step.agent} className="bg-background/60 border border-border rounded-lg p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -188,26 +240,102 @@ export const SocAgents: React.FC = () => {
               ))}
             </div>
 
-            <div className="bg-background/60 border border-border rounded-lg p-4 flex flex-wrap items-start justify-between gap-4">
-              <div className="space-y-1.5">
-                <div className="text-xs font-mono uppercase text-textMuted">
-                  Synthesized SOAR Playbook ({activeInv.recommended_action} · {activeInv.duration_ms} ms)
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-background/60 border border-border rounded-lg p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-mono uppercase text-textMuted">
+                    SOAR Playbook ({activeInv.recommended_action} · {activeInv.duration_ms} ms)
+                  </div>
+                  <ul className="space-y-1 text-xs font-mono text-textMain">
+                    {activeInv.playbook.map((line, i) => (
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ul>
                 </div>
-                <ul className="space-y-1 text-xs font-mono text-textMain">
-                  {activeInv.playbook.map((line, i) => (
-                    <li key={i}>{line}</li>
-                  ))}
-                </ul>
+                <div className="flex items-center justify-between pt-2 border-t border-border/50">
+                  {blastSim && (
+                    <span className="text-xs font-mono text-medium">
+                      What-If Quarantine: severs {blastSim.severed_reachable_targets} path(s), blast radius {blastSim.before_blast_radius_pct}% → 0%
+                    </span>
+                  )}
+                  <button
+                    onClick={handleExecuteContainment}
+                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-critical/15 text-critical border border-critical/30 hover:bg-critical/25 ml-auto"
+                  >
+                    Execute Zero-Trust Isolation
+                  </button>
+                </div>
               </div>
-              <button
-                onClick={handleExecuteContainment}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-critical/15 text-critical border border-critical/30 hover:bg-critical/25"
-              >
-                Execute Zero-Trust Isolation
-              </button>
+
+              {activeInv.rules && (
+                <div className="bg-background/60 border border-border rounded-lg p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-mono uppercase text-textMuted flex items-center gap-1.5">
+                      <FileCode2 className="w-3.5 h-3.5 text-low" /> Auto-Generated Detection-as-Code
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => copyText('Sigma', activeInv.rules!.sigma_yaml)}
+                        className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-surface border border-border text-textMain hover:bg-surfaceHover"
+                      >
+                        <Copy className="w-3 h-3" /> {copiedRule === 'Sigma' ? 'Copied!' : 'Sigma'}
+                      </button>
+                      <button
+                        onClick={() => copyText('Suricata', activeInv.rules!.suricata_rule)}
+                        className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-surface border border-border text-textMain hover:bg-surfaceHover"
+                      >
+                        <Copy className="w-3 h-3" /> {copiedRule === 'Suricata' ? 'Copied!' : 'Suricata'}
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="text-[11px] font-mono text-benign bg-surface p-2.5 rounded border border-border overflow-x-auto max-h-36">
+                    {activeInv.rules.suricata_rule}
+                    {'\n\n'}
+                    {activeInv.rules.sigma_yaml}
+                  </pre>
+                </div>
+              )}
             </div>
           </div>
         )}
+      </section>
+
+      {/* Attack Graph & Blast Radius */}
+      <section className="bg-surface border border-border rounded-xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="text-base font-semibold text-textMain flex items-center gap-2">
+            <Network className="w-4 h-4 text-medium" /> Lateral Movement Attack Graph &amp; Blast Radius
+          </h2>
+          {graphData?.summary && (
+            <span className="text-xs font-mono text-textMuted">
+              {graphData.summary.total_nodes} hosts · {graphData.summary.total_edges} flows · {graphData.summary.active_pivot_risks} active pivot risks · {graphData.summary.isolated_nodes} isolated
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          {(graphData?.nodes || []).slice(0, 8).map((node: any) => (
+            <div
+              key={node.id}
+              className={`p-3 rounded-lg border text-xs font-mono space-y-1 ${
+                node.isolated
+                  ? 'bg-benign/5 border-benign/30'
+                  : node.max_risk >= 65
+                  ? 'bg-critical/5 border-critical/30'
+                  : 'bg-background/60 border-border'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-textMain">{node.id}</span>
+                <span className={node.isolated ? 'text-benign' : node.max_risk >= 65 ? 'text-critical' : 'text-textMuted'}>
+                  {node.isolated ? 'ISOLATED' : `Risk ${node.max_risk}`}
+                </span>
+              </div>
+              <div className="text-[11px] text-textMuted">
+                Blast Radius: <span className="text-textMain">{node.blast_radius_pct}%</span> ({node.reachable_targets.length} reachable)
+              </div>
+            </div>
+          ))}
+        </div>
       </section>
 
       {/* MITRE ATT&CK Matrix */}
