@@ -289,12 +289,35 @@ def _init_db():
             result_json TEXT NOT NULL
         )
     """)
-    # Seed default admin if not already present
-    admin_hash = _hash_password("networkguard2026")
-    cursor.execute(
-        "INSERT OR IGNORE INTO users (username, password_hash, role) VALUES (?, ?, ?)",
-        ("admin", admin_hash, "Tier-3 Operator")
-    )
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS incident_tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            reported_by TEXT NOT NULL,
+            reporter_role TEXT NOT NULL,
+            source_ip TEXT NOT NULL,
+            dest_ip TEXT NOT NULL,
+            predicted_label TEXT NOT NULL,
+            risk_score REAL NOT NULL,
+            user_note TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'OPEN_FROM_CLIENT',
+            assigned_analyst TEXT,
+            analyst_note TEXT,
+            investigation_id TEXT,
+            resolved_by TEXT,
+            resolution_note TEXT
+        )
+    """)
+    # Seed default demo accounts for all 3 roles if not already present
+    for uname, pwd, rname in [
+        ("admin", "networkguard2026", "Tier-3 Operator"),
+        ("analyst", "analyst2026", "Tier-1 Analyst"),
+        ("client", "client2026", "Client User"),
+    ]:
+        cursor.execute(
+            "INSERT OR IGNORE INTO users (username, password_hash, role) VALUES (?, ?, ?)",
+            (uname, _hash_password(pwd), rname),
+        )
     conn.commit()
     conn.close()
     print(f"[DB] User database initialized at {DB_PATH}")
@@ -398,9 +421,32 @@ def health_check():
         "cache": "redis" if redis_client else "disabled",
     }
 
+VALID_ROLES = {"Client User", "Tier-1 Analyst", "Tier-3 Operator"}
+
+ROLE_PERMISSIONS = {
+    "Client User": [
+        "View My Network Health",
+        "Report & Escalate Suspicious Connections",
+        "Track Incident Ticket Status",
+    ],
+    "Tier-1 Analyst": [
+        "View Live Threat Feed & Explainability",
+        "Investigate Tickets with 8-Agent DAG",
+        "Dismiss False Positives / Escalate to Admin",
+        "Execute & Release Host Isolation",
+    ],
+    "Tier-3 Operator": [
+        "Full SOC & DevSecOps Visibility",
+        "Approve Final Quarantine & Rule Deployment",
+        "Manage User Profiles & Role Assignments",
+        "Verify Immutable SHA-256 Audit Ledger",
+    ],
+}
+
 class AuthRequest(BaseModel):
     username: str
     password: str
+    role: Optional[str] = "Client User"
 
 def _create_session(username: str, role: str) -> str:
     """Issue and persist a bearer session token in SQLite and Redis."""
@@ -461,6 +507,17 @@ def require_auth(authorization: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=401, detail="Session expired or invalid.")
     return session
 
+def require_role(*allowed_roles: str):
+    """Enforce RBAC role membership on protected endpoints."""
+    def _checker(session: dict = Depends(require_auth)):
+        if session.get("role") not in allowed_roles:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Access denied for role '{session.get('role')}'. Required: {', '.join(allowed_roles)}.",
+            )
+        return session
+    return _checker
+
 def _get_blocked_ips() -> set[str]:
     """Return the set of currently isolated source IPs from SQLite."""
     conn = _get_db()
@@ -514,7 +571,9 @@ def signup(req: AuthRequest):
     if len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Security key must be at least 6 characters.")
     password_hash = _hash_password(req.password)
-    role = "Tier-1 Analyst"
+    requested_role = (req.role or "Client User").strip()
+    # Self-signup only permits Client User or Tier-1 Analyst (Admins must be promoted by Tier-3 Operator)
+    role = requested_role if requested_role in ("Client User", "Tier-1 Analyst") else "Client User"
     # Write to SQLite (source of truth)
     conn = _get_db()
     try:
@@ -575,7 +634,7 @@ class BlockRequest(BaseModel):
     risk_score: float
 
 @app.post("/api/mitigate/block")
-def mitigate_block(req: BlockRequest, session: dict = Depends(require_auth)):
+def mitigate_block(req: BlockRequest, session: dict = Depends(require_role("Tier-1 Analyst", "Tier-3 Operator"))):
     conn = _get_db()
     conn.execute(
         """
@@ -608,7 +667,7 @@ class UnblockRequest(BaseModel):
     source_ip: str
 
 @app.post("/api/mitigate/unblock")
-def mitigate_unblock(req: UnblockRequest, session: dict = Depends(require_auth)):
+def mitigate_unblock(req: UnblockRequest, session: dict = Depends(require_role("Tier-1 Analyst", "Tier-3 Operator"))):
     conn = _get_db()
     cur = conn.execute("DELETE FROM blocked_ips WHERE source_ip = ?", (req.source_ip,))
     conn.commit()
@@ -1064,6 +1123,214 @@ async def soc_websocket_stream(websocket: WebSocket):
         WS_CLIENTS.discard(websocket)
     except Exception:
         WS_CLIENTS.discard(websocket)
+
+# ── RBAC Profiles & Collaborative Incident Tickets ───────────
+
+@app.get("/api/auth/me")
+def get_my_profile(session: dict = Depends(require_auth)):
+    role = session.get("role", "Client User")
+    return {
+        "username": session["username"],
+        "role": role,
+        "permissions": ROLE_PERMISSIONS.get(role, []),
+    }
+
+@app.get("/api/users")
+def list_users(session: dict = Depends(require_role("Tier-3 Operator"))):
+    conn = _get_db()
+    rows = conn.execute(
+        "SELECT id, username, role, created_at FROM users ORDER BY id ASC"
+    ).fetchall()
+    conn.close()
+    return {"users": [dict(r) for r in rows]}
+
+class RoleUpdateRequest(BaseModel):
+    role: str
+
+@app.put("/api/users/{target_username}/role")
+def update_user_role(
+    target_username: str,
+    req: RoleUpdateRequest,
+    session: dict = Depends(require_role("Tier-3 Operator")),
+):
+    new_role = req.role.strip()
+    if new_role not in VALID_ROLES:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Choose from: {', '.join(sorted(VALID_ROLES))}")
+    uname = target_username.strip().lower()
+    conn = _get_db()
+    cur = conn.execute("UPDATE users SET role = ? WHERE username = ?", (new_role, uname))
+    conn.commit()
+    conn.close()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail=f"User '{uname}' not found.")
+    _cache_delete_user(uname)
+    _append_audit_log(session["username"], "ROLE_UPDATE", uname, f"Role changed to {new_role}")
+    return {"status": "success", "username": uname, "role": new_role}
+
+class TicketCreateRequest(BaseModel):
+    source_ip: str
+    dest_ip: str = "10.0.0.1"
+    predicted_label: str = "Suspicious"
+    risk_score: float = 65.0
+    user_note: str = "Reported from My Network Health for security review."
+
+@app.post("/api/tickets")
+def create_incident_ticket(req: TicketCreateRequest, session: dict = Depends(require_auth)):
+    ts = datetime.now(timezone.utc).isoformat()
+    conn = _get_db()
+    cur = conn.execute(
+        """
+        INSERT INTO incident_tickets (
+            timestamp, reported_by, reporter_role, source_ip, dest_ip,
+            predicted_label, risk_score, user_note, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN_FROM_CLIENT')
+        """,
+        (
+            ts,
+            session["username"],
+            session["role"],
+            req.source_ip,
+            req.dest_ip,
+            req.predicted_label,
+            req.risk_score,
+            req.user_note,
+        ),
+    )
+    ticket_id = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM incident_tickets WHERE id = ?", (ticket_id,)).fetchone()
+    conn.close()
+    _append_audit_log(session["username"], "TICKET_OPEN", req.source_ip, f"Ticket #{ticket_id} ({req.predicted_label})")
+    return {"status": "success", "ticket": dict(row)}
+
+@app.get("/api/tickets")
+def list_incident_tickets(session: dict = Depends(require_auth)):
+    conn = _get_db()
+    if session.get("role") == "Client User":
+        rows = conn.execute(
+            "SELECT * FROM incident_tickets WHERE reported_by = ? ORDER BY id DESC",
+            (session["username"],),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM incident_tickets ORDER BY id DESC").fetchall()
+    conn.close()
+    return {"tickets": [dict(r) for r in rows]}
+
+class TicketInvestigateRequest(BaseModel):
+    analyst_note: str = "Reviewed via 8-Agent DAG; escalating for admin decision."
+    escalate_to_admin: bool = True
+
+@app.post("/api/tickets/{ticket_id}/investigate")
+def analyst_investigate_ticket(
+    ticket_id: int,
+    req: TicketInvestigateRequest,
+    session: dict = Depends(require_role("Tier-1 Analyst", "Tier-3 Operator")),
+):
+    conn = _get_db()
+    ticket = conn.execute("SELECT * FROM incident_tickets WHERE id = ?", (ticket_id,)).fetchone()
+    if not ticket:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+
+    flow_payload = {
+        "source_ip": ticket["source_ip"],
+        "dest_ip": ticket["dest_ip"],
+        "predicted_label": ticket["predicted_label"],
+        "risk_score": ticket["risk_score"],
+        "severity": 5 if ticket["risk_score"] >= 85 else 4,
+        "is_anomaly": 1,
+    }
+    inv = orchestrator.investigate(
+        flow_payload,
+        is_already_isolated=ticket["source_ip"] in _get_blocked_ips(),
+        recent_flows=get_flows(limit=100),
+    )
+    inv["rules"] = generate_detection_rules(
+        ticket["source_ip"], ticket["dest_ip"], ticket["predicted_label"], inv["mitre"], ticket["risk_score"]
+    )
+    conn.execute(
+        """
+        INSERT INTO agent_investigations (
+            investigation_id, timestamp, actor, source_ip, predicted_label, recommended_action, result_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            inv["investigation_id"],
+            inv["timestamp"],
+            session["username"],
+            ticket["source_ip"],
+            ticket["predicted_label"],
+            inv["recommended_action"],
+            json.dumps(inv),
+        ),
+    )
+    new_status = "ESCALATED_TO_ADMIN" if req.escalate_to_admin else "ANALYST_REVIEWED"
+    conn.execute(
+        """
+        UPDATE incident_tickets
+        SET status = ?, assigned_analyst = ?, analyst_note = ?, investigation_id = ?
+        WHERE id = ?
+        """,
+        (new_status, session["username"], req.analyst_note, inv["investigation_id"], ticket_id),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM incident_tickets WHERE id = ?", (ticket_id,)).fetchone()
+    conn.close()
+    _append_audit_log(session["username"], "TICKET_INVESTIGATE", ticket["source_ip"], f"Ticket #{ticket_id} -> {new_status}")
+    return {"status": "success", "ticket": dict(updated), "investigation": inv}
+
+class TicketResolveRequest(BaseModel):
+    action: str  # "ISOLATE" | "DISMISS"
+    resolution_note: str = "Resolved by SOC team."
+
+@app.post("/api/tickets/{ticket_id}/resolve")
+def resolve_incident_ticket(
+    ticket_id: int,
+    req: TicketResolveRequest,
+    session: dict = Depends(require_role("Tier-1 Analyst", "Tier-3 Operator")),
+):
+    action_upper = req.action.strip().upper()
+    if action_upper not in ("ISOLATE", "DISMISS"):
+        raise HTTPException(status_code=400, detail="Action must be ISOLATE or DISMISS.")
+    if action_upper == "ISOLATE" and session.get("role") != "Tier-3 Operator":
+        raise HTTPException(status_code=403, detail="Only Tier-3 Operator (Admin) can approve final ticket isolation.")
+
+    conn = _get_db()
+    ticket = conn.execute("SELECT * FROM incident_tickets WHERE id = ?", (ticket_id,)).fetchone()
+    if not ticket:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+
+    if action_upper == "ISOLATE":
+        conn.execute(
+            """
+            INSERT INTO blocked_ips (source_ip, predicted_label, risk_score, blocked_by)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(source_ip) DO UPDATE SET
+                predicted_label = excluded.predicted_label,
+                risk_score = excluded.risk_score,
+                blocked_by = excluded.blocked_by,
+                blocked_at = CURRENT_TIMESTAMP
+            """,
+            (ticket["source_ip"], ticket["predicted_label"], ticket["risk_score"], session["username"]),
+        )
+        final_status = "ISOLATED"
+    else:
+        final_status = "DISMISSED"
+
+    conn.execute(
+        """
+        UPDATE incident_tickets
+        SET status = ?, resolved_by = ?, resolution_note = ?
+        WHERE id = ?
+        """,
+        (final_status, session["username"], req.resolution_note, ticket_id),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM incident_tickets WHERE id = ?", (ticket_id,)).fetchone()
+    conn.close()
+    _append_audit_log(session["username"], f"TICKET_{final_status}", ticket["source_ip"], f"Ticket #{ticket_id}: {req.resolution_note}")
+    return {"status": "success", "ticket": dict(updated)}
 
 if __name__ == "__main__":
     import uvicorn

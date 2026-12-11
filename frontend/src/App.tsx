@@ -10,6 +10,7 @@ import { AccelerationProof } from './pages/AccelerationProof';
 import { Validation } from './pages/Validation';
 import { SocAgents } from './pages/SocAgents';
 import { ClientPortal } from './pages/ClientPortal';
+import { TeamCollab } from './pages/TeamCollab';
 import { Login } from './pages/Login';
 import { getApiUrl, getAuthHeaders } from './config';
 
@@ -50,7 +51,16 @@ function App() {
         <NavSidebar onLogout={handleLogout} />
         <main className="flex-1 overflow-hidden relative">
           <Routes>
-            <Route path="/" element={<LiveFeed />} />
+            <Route
+              path="/"
+              element={
+                localStorage.getItem('auth_role') === 'Client User' ? (
+                  <Navigate to="/my-network" replace />
+                ) : (
+                  <LiveFeed />
+                )
+              }
+            />
             <Route path="/breakdown" element={<AttackBreakdown />} />
             <Route path="/alerts" element={<AlertConsole />} />
             <Route path="/explainability" element={<Explainability />} />
@@ -59,6 +69,7 @@ function App() {
             <Route path="/validation" element={<Validation />} />
             <Route path="/soc-agents" element={<SocAgents />} />
             <Route path="/my-network" element={<ClientPortal />} />
+            <Route path="/team" element={<TeamCollab />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>

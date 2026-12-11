@@ -232,3 +232,60 @@ def test_multi_agent_orchestration_mitre_headers_and_audit_chain(client):
     assert len(cs["connections"]) > 0
     assert "friendly_title" in cs["connections"][0]
 
+
+def test_rbac_and_collaborative_ticket_workflow(client):
+    test_client, _ = client
+
+    # 1. Client User signs in (cannot directly block IPs -> 403, can open ticket)
+    c_login = test_client.post("/api/auth/login", json={"username": "client", "password": "client2026"})
+    assert c_login.status_code == 200
+    c_hdr = {"Authorization": f"Bearer {c_login.json()['token']}"}
+
+    blocked_attempt = test_client.post(
+        "/api/mitigate/block",
+        json={"source_ip": "198.51.100.77", "predicted_label": "DDoS", "risk_score": 91.0},
+        headers=c_hdr,
+    )
+    assert blocked_attempt.status_code == 403
+
+    t_res = test_client.post(
+        "/api/tickets",
+        json={"source_ip": "198.51.100.77", "predicted_label": "DDoS", "risk_score": 91.0},
+        headers=c_hdr,
+    )
+    assert t_res.status_code == 200
+    ticket_id = t_res.json()["ticket"]["id"]
+
+    # 2. Tier-1 Analyst investigates via 8-Agent DAG & escalates to Admin
+    a_login = test_client.post("/api/auth/login", json={"username": "analyst", "password": "analyst2026"})
+    assert a_login.status_code == 200
+    a_hdr = {"Authorization": f"Bearer {a_login.json()['token']}"}
+
+    inv_t = test_client.post(f"/api/tickets/{ticket_id}/investigate", json={"escalate_to_admin": True}, headers=a_hdr)
+    assert inv_t.status_code == 200
+    assert inv_t.json()["ticket"]["status"] == "ESCALATED_TO_ADMIN"
+
+    # Analyst cannot do final ticket ISOLATE (Admin only -> 403)
+    analyst_isolate = test_client.post(
+        f"/api/tickets/{ticket_id}/resolve",
+        json={"action": "ISOLATE"},
+        headers=a_hdr,
+    )
+    assert analyst_isolate.status_code == 403
+
+    # 3. Tier-3 Operator (Admin) approves isolation & can manage roles
+    adm_login = test_client.post("/api/auth/login", json={"username": "admin", "password": "networkguard2026"})
+    adm_hdr = {"Authorization": f"Bearer {adm_login.json()['token']}"}
+
+    res_iso = test_client.post(
+        f"/api/tickets/{ticket_id}/resolve",
+        json={"action": "ISOLATE", "resolution_note": "Confirmed DDoS"},
+        headers=adm_hdr,
+    )
+    assert res_iso.status_code == 200
+    assert res_iso.json()["ticket"]["status"] == "ISOLATED"
+
+    role_upd = test_client.put("/api/users/client/role", json={"role": "Tier-1 Analyst"}, headers=adm_hdr)
+    assert role_upd.status_code == 200
+    assert role_upd.json()["role"] == "Tier-1 Analyst"
+

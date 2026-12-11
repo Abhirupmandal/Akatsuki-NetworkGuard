@@ -15,6 +15,7 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [signupRole, setSignupRole] = useState<'Client User' | 'Tier-1 Analyst'>('Client User');
   const [status, setStatus] = useState<AuthStatus>('idle');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -58,10 +59,14 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
 
     try {
       const endpoint = mode === 'signin' ? '/api/auth/login' : '/api/auth/signup';
+      const payload =
+        mode === 'signin'
+          ? { username: username.trim(), password }
+          : { username: username.trim(), password, role: signupRole };
       const res = await fetch(getApiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
@@ -194,6 +199,16 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
                     className="w-full bg-background border border-border rounded-lg pl-10 pr-3 py-2 text-sm text-textMain focus:outline-none focus:border-textMuted transition-colors font-mono disabled:opacity-50"
                   />
                 </div>
+                <label className="text-xs font-mono uppercase text-textMuted block pt-2">Account Profile Role</label>
+                <select
+                  disabled={isProcessing}
+                  value={signupRole}
+                  onChange={e => setSignupRole(e.target.value as 'Client User' | 'Tier-1 Analyst')}
+                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm text-textMain font-mono"
+                >
+                  <option value="Client User">Client User (Non-Technical / Employee)</option>
+                  <option value="Tier-1 Analyst">Tier-1 Analyst (SOC Investigator)</option>
+                </select>
               </motion.div>
             )}
           </AnimatePresence>
@@ -224,6 +239,16 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
                     transition={{ duration: 0.6 }}
                   />
                 </div>
+                <label className="text-xs font-mono uppercase text-textMuted block pt-2">Account Profile Role</label>
+                <select
+                  disabled={isProcessing}
+                  value={signupRole}
+                  onChange={e => setSignupRole(e.target.value as 'Client User' | 'Tier-1 Analyst')}
+                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm text-textMain font-mono"
+                >
+                  <option value="Client User">Client User (Non-Technical / Employee)</option>
+                  <option value="Tier-1 Analyst">Tier-1 Analyst (SOC Investigator)</option>
+                </select>
               </motion.div>
             )}
 
@@ -265,8 +290,8 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
         <div className="mt-5 border-t border-border/50 pt-4 text-center">
           <p className="text-[10px] font-mono text-textMuted uppercase">
             {mode === 'signin'
-              ? 'Default: admin / networkguard2026'
-              : 'New operators receive Tier-1 Analyst clearance'}
+              ? 'Demo: admin/networkguard2026 · analyst/analyst2026 · client/client2026'
+              : 'Admins (Tier-3 Operator) can promote roles in Team & Profiles'}
           </p>
         </div>
       </motion.div>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, AlertTriangle, ShieldAlert, CheckCircle2, Lock, Unlock } from 'lucide-react';
+import { ShieldCheck, AlertTriangle, ShieldAlert, CheckCircle2, Lock, Unlock, Send } from 'lucide-react';
 import { useApi } from '../hooks/useApi';
 import { getApiUrl, getAuthHeaders } from '../config';
 
@@ -28,10 +28,37 @@ interface ClientSummary {
 }
 
 export const ClientPortal: React.FC = () => {
+  const role = localStorage.getItem('auth_role') || 'Client User';
+  const canBlockDirectly = role === 'Tier-1 Analyst' || role === 'Tier-3 Operator';
   const { data, loading, mutate } = useApi<ClientSummary>('/api/client/summary', 'client_summary', 3000);
   const [onlyFlagged, setOnlyFlagged] = useState(false);
   const [busyIp, setBusyIp] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  const handleReportToTeam = async (conn: ClientConnection) => {
+    setBusyIp(conn.source_ip);
+    setActionFeedback(null);
+    try {
+      const res = await fetch(getApiUrl('/api/tickets'), {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          source_ip: conn.source_ip,
+          dest_ip: conn.dest_ip,
+          predicted_label: conn.predicted_label,
+          risk_score: conn.risk_score,
+          user_note: `Escalated from My Network Health (${conn.friendly_title}).`,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.detail || `HTTP ${res.status}`);
+      setActionFeedback(`Ticket #${json.ticket.id} sent to SOC Analysts & Admins! Track it in Team & Profiles.`);
+    } catch (e) {
+      setActionFeedback(e instanceof Error ? e.message : 'Failed to send report');
+    } finally {
+      setBusyIp(null);
+    }
+  };
 
   const handleToggleProtect = async (conn: ClientConnection) => {
     setBusyIp(conn.source_ip);
@@ -214,22 +241,34 @@ export const ClientPortal: React.FC = () => {
                 </div>
 
                 {conn.badge !== 'Safe' && (
-                  <button
-                    disabled={busyIp === conn.source_ip}
-                    onClick={() => handleToggleProtect(conn)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
-                      conn.is_blocked
-                        ? 'bg-benign/10 text-benign border-benign/30 hover:bg-benign/20'
-                        : 'bg-critical/10 text-critical border-critical/30 hover:bg-critical/20'
-                    }`}
-                  >
-                    {conn.is_blocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                    {busyIp === conn.source_ip
-                      ? 'Updating...'
-                      : conn.is_blocked
-                      ? 'Unblock'
-                      : 'Protect / Block'}
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      disabled={busyIp === conn.source_ip}
+                      onClick={() => handleReportToTeam(conn)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border bg-low/10 text-low border-low/30 hover:bg-low/20"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Report to SOC Team
+                    </button>
+                    {canBlockDirectly && (
+                      <button
+                        disabled={busyIp === conn.source_ip}
+                        onClick={() => handleToggleProtect(conn)}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                          conn.is_blocked
+                            ? 'bg-benign/10 text-benign border-benign/30 hover:bg-benign/20'
+                            : 'bg-critical/10 text-critical border-critical/30 hover:bg-critical/20'
+                        }`}
+                      >
+                        {conn.is_blocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                        {busyIp === conn.source_ip
+                          ? 'Updating...'
+                          : conn.is_blocked
+                          ? 'Unblock'
+                          : 'Protect / Block'}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             ))

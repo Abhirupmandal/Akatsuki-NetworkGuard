@@ -1,18 +1,19 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { Shield, Activity, AlertTriangle, HelpCircle, TrendingUp, Zap, CheckSquare, LogOut, UserCircle, Bot, HeartPulse } from 'lucide-react';
+import { Shield, Activity, AlertTriangle, HelpCircle, TrendingUp, Zap, CheckSquare, LogOut, UserCircle, Bot, HeartPulse, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
 
-const navItems = [
-  { path: '/my-network', label: 'My Network Health', icon: HeartPulse },
-  { path: '/', label: 'Live Feed', icon: Activity },
-  { path: '/breakdown', label: 'Attack Breakdown', icon: Shield },
-  { path: '/alerts', label: 'Alert Console', icon: AlertTriangle },
-  { path: '/explainability', label: 'Explainability', icon: HelpCircle },
-  { path: '/trends', label: 'Trends', icon: TrendingUp },
-  { path: '/acceleration', label: 'Acceleration Proof', icon: Zap },
-  { path: '/validation', label: 'Validation', icon: CheckSquare },
-  { path: '/soc-agents', label: 'SOC Agents & MITRE', icon: Bot },
+const allNavItems = [
+  { path: '/my-network', label: 'My Network Health', icon: HeartPulse, roles: ['Client User', 'Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/team', label: 'Team & Profiles', icon: Users, roles: ['Client User', 'Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/', label: 'Live Feed', icon: Activity, roles: ['Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/breakdown', label: 'Attack Breakdown', icon: Shield, roles: ['Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/alerts', label: 'Alert Console', icon: AlertTriangle, roles: ['Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/explainability', label: 'Explainability', icon: HelpCircle, roles: ['Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/trends', label: 'Trends', icon: TrendingUp, roles: ['Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/acceleration', label: 'Acceleration Proof', icon: Zap, roles: ['Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/validation', label: 'Validation', icon: CheckSquare, roles: ['Tier-1 Analyst', 'Tier-3 Operator'] },
+  { path: '/soc-agents', label: 'SOC Agents & MITRE', icon: Bot, roles: ['Tier-1 Analyst', 'Tier-3 Operator'] },
 ];
 
 interface NavSidebarProps {
@@ -22,6 +23,7 @@ interface NavSidebarProps {
 export const NavSidebar: React.FC<NavSidebarProps> = ({ onLogout }) => {
   const username = localStorage.getItem('auth_user') || 'operator';
   const role = localStorage.getItem('auth_role') || 'Analyst';
+  const navItems = allNavItems.filter(item => item.roles.includes(role));
 
   return (
     <div className="w-64 border-r border-border bg-background flex flex-col h-screen sticky top-0">
