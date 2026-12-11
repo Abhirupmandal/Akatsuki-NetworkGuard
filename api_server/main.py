@@ -1336,8 +1336,8 @@ if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         "main:app",
-        host="0.0.0.0",
-        port=8000,
+        host=os.getenv("API_HOST", "127.0.0.1"),
+        port=int(os.getenv("API_PORT", "8000")),
         reload=True,
         reload_excludes=["*.db", "*.db-journal", "*.db-wal"]
     )

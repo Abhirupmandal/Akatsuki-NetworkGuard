@@ -49,10 +49,12 @@ def post_flow_to_api(src_ip, dest_ip, label, risk_score):
     }
     api_server = os.getenv("API_SERVER_URL", "http://127.0.0.1:8000")
     url = f"{api_server.rstrip('/')}/api/flows"
+    if not url.startswith(("http://", "https://")):
+        return
     req = urllib.request.Request(url, method="POST")
     req.add_header("Content-Type", "application/json")
     try:
-        urllib.request.urlopen(req, data=json.dumps(flow_data).encode("utf-8"), timeout=1.0)
+        urllib.request.urlopen(req, data=json.dumps(flow_data).encode("utf-8"), timeout=1.0)  # nosec B310
     except Exception:
         pass
 
