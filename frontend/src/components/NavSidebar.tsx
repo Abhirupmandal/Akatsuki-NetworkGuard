@@ -53,7 +53,11 @@ export const NavSidebar: React.FC<NavSidebarProps> = ({ onLogout }) => {
       </nav>
       
       <div className="border-t border-border">
-        <div className="px-4 py-3 flex items-center gap-3">
+        <NavLink
+          to="/team"
+          className="px-4 py-3 flex items-center gap-3 hover:bg-surfaceHover transition-colors"
+          title="Open Profile & Team Collaboration"
+        >
           <div className="w-8 h-8 rounded-full bg-critical/10 border border-critical/30 flex items-center justify-center flex-shrink-0">
             <UserCircle className="w-4 h-4 text-critical" />
           </div>
@@ -61,7 +65,7 @@ export const NavSidebar: React.FC<NavSidebarProps> = ({ onLogout }) => {
             <p className="text-sm font-medium text-textMain truncate capitalize">{username}</p>
             <p className="text-[10px] font-mono text-textMuted uppercase tracking-wider">{role}</p>
           </div>
-        </div>
+        </NavLink>
 
         <div className="px-4 pb-2 flex items-center gap-2">
           <div className="w-2 h-2 rounded-full bg-benign animate-pulse"></div>

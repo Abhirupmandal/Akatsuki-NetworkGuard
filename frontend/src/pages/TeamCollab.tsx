@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Users, Shield, CheckCircle2, XCircle, Cpu, Lock, UserCog } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Users, Shield, CheckCircle2, XCircle, Cpu, Lock, UserCog, KeyRound, Save } from 'lucide-react';
 import { useApi } from '../hooks/useApi';
 import { getApiUrl, getAuthHeaders } from '../config';
 
@@ -27,7 +27,13 @@ export const TeamCollab: React.FC = () => {
   const isAdmin = role === 'Tier-3 Operator';
   const isAnalystOrAdmin = role === 'Tier-1 Analyst' || isAdmin;
 
-  const { data: profile } = useApi<{ username: string; role: string; permissions: string[] }>('/api/auth/me', 'auth_me');
+  const { data: profile, mutate: refreshProfile } = useApi<{
+    username: string;
+    role: string;
+    display_name?: string;
+    department?: string;
+    permissions: string[];
+  }>('/api/auth/me', 'auth_me');
   const { data: ticketsData, mutate: refreshTickets } = useApi<{ tickets: Ticket[] }>('/api/tickets', 'tickets', 3000);
   const { data: usersData, mutate: refreshUsers } = useApi<{ users: any[] }>(
     isAdmin ? '/api/users' : '/api/auth/me',
@@ -37,6 +43,54 @@ export const TeamCollab: React.FC = () => {
 
   const [busyTicket, setBusyTicket] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [displayName, setDisplayName] = useState('');
+  const [department, setDepartment] = useState('Security Operations');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+
+  useEffect(() => {
+    if (profile) {
+      setDisplayName(profile.display_name || profile.username);
+      setDepartment(profile.department || 'Security Operations');
+    }
+  }, [profile]);
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const res = await fetch(getApiUrl('/api/auth/profile'), {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ display_name: displayName, department }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.detail || `HTTP ${res.status}`);
+      setFeedback('Profile details updated.');
+      await refreshProfile();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Profile update failed');
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const res = await fetch(getApiUrl('/api/auth/password'), {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.detail || `HTTP ${res.status}`);
+      setCurrentPassword('');
+      setNewPassword('');
+      setFeedback('Security key rotated successfully.');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Password change failed');
+    }
+  };
 
   const handleInvestigate = async (ticketId: number) => {
     setBusyTicket(ticketId);
@@ -125,26 +179,92 @@ export const TeamCollab: React.FC = () => {
         </div>
       </header>
 
-      {/* Current User Profile & Permissions */}
-      <section className="bg-surface border border-border rounded-xl p-5 flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1">
-          <div className="text-xs font-mono uppercase text-textMuted">Signed-In Profile</div>
-          <div className="flex items-center gap-3">
-            <span className="text-xl font-bold text-textMain capitalize">{profile?.username || username}</span>
-            <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-low/15 text-low border border-low/30">
-              {profile?.role || role}
-            </span>
+      {/* Current User Profile, Edit & Password Rotation */}
+      <section className="bg-surface border border-border rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-xs font-mono uppercase text-textMuted">Signed-In Profile</div>
+            <div className="flex items-center gap-3">
+              <span className="text-xl font-bold text-textMain capitalize">
+                {profile?.display_name || profile?.username || username}
+              </span>
+              <span className="text-xs font-mono text-textMuted">@{profile?.username || username}</span>
+              <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-low/15 text-low border border-low/30">
+                {profile?.role || role}
+              </span>
+            </div>
+            <div className="text-xs text-textMuted font-mono">
+              Department: {profile?.department || 'Security Operations'}
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(profile?.permissions || []).map((perm, idx) => (
+              <span
+                key={idx}
+                className="text-xs font-mono px-2.5 py-1 rounded bg-background/60 border border-border text-textMain"
+              >
+                ✓ {perm}
+              </span>
+            ))}
           </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {(profile?.permissions || []).map((perm, idx) => (
-            <span
-              key={idx}
-              className="text-xs font-mono px-2.5 py-1 rounded bg-background/60 border border-border text-textMain"
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-border/50">
+          <form onSubmit={handleSaveProfile} className="flex flex-wrap items-end gap-2">
+            <div className="flex-1 min-w-[140px]">
+              <label className="text-[10px] font-mono uppercase text-textMuted block mb-1">Display Name</label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={e => setDisplayName(e.target.value)}
+                className="w-full bg-background border border-border rounded px-2.5 py-1.5 text-xs text-textMain font-mono"
+              />
+            </div>
+            <div className="flex-1 min-w-[140px]">
+              <label className="text-[10px] font-mono uppercase text-textMuted block mb-1">Department</label>
+              <input
+                type="text"
+                value={department}
+                onChange={e => setDepartment(e.target.value)}
+                className="w-full bg-background border border-border rounded px-2.5 py-1.5 text-xs text-textMain font-mono"
+              />
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-low/15 text-low border border-low/30 hover:bg-low/25"
             >
-              ✓ {perm}
-            </span>
-          ))}
+              <Save className="w-3.5 h-3.5" /> Save Profile
+            </button>
+          </form>
+
+          <form onSubmit={handleChangePassword} className="flex flex-wrap items-end gap-2">
+            <div className="flex-1 min-w-[130px]">
+              <label className="text-[10px] font-mono uppercase text-textMuted block mb-1">Current Key</label>
+              <input
+                type="password"
+                value={currentPassword}
+                onChange={e => setCurrentPassword(e.target.value)}
+                placeholder="••••••"
+                className="w-full bg-background border border-border rounded px-2.5 py-1.5 text-xs text-textMain font-mono"
+              />
+            </div>
+            <div className="flex-1 min-w-[130px]">
+              <label className="text-[10px] font-mono uppercase text-textMuted block mb-1">New Key (6+ chars)</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={e => setNewPassword(e.target.value)}
+                placeholder="••••••"
+                className="w-full bg-background border border-border rounded px-2.5 py-1.5 text-xs text-textMain font-mono"
+              />
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-surfaceHover text-textMain border border-border hover:bg-border"
+            >
+              <KeyRound className="w-3.5 h-3.5" /> Rotate Key
+            </button>
+          </form>
         </div>
       </section>
 

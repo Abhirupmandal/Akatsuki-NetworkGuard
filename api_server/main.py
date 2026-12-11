@@ -246,9 +246,19 @@ def _init_db():
             username TEXT UNIQUE NOT NULL,
             password_hash TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT 'Tier-1 Analyst',
+            display_name TEXT DEFAULT '',
+            department TEXT DEFAULT 'Security Operations',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    for col_sql in [
+        "ALTER TABLE users ADD COLUMN display_name TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN department TEXT DEFAULT 'Security Operations'",
+    ]:
+        try:
+            cursor.execute(col_sql)
+        except sqlite3.OperationalError:
+            pass
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS sessions (
             token TEXT PRIMARY KEY,
@@ -1129,17 +1139,65 @@ async def soc_websocket_stream(websocket: WebSocket):
 @app.get("/api/auth/me")
 def get_my_profile(session: dict = Depends(require_auth)):
     role = session.get("role", "Client User")
+    conn = _get_db()
+    row = conn.execute(
+        "SELECT username, role, display_name, department, created_at FROM users WHERE username = ?",
+        (session["username"],),
+    ).fetchone()
+    conn.close()
     return {
         "username": session["username"],
         "role": role,
+        "display_name": (row["display_name"] if row else "") or session["username"],
+        "department": (row["department"] if row else "") or "Security Operations",
+        "created_at": row["created_at"] if row else None,
         "permissions": ROLE_PERMISSIONS.get(role, []),
     }
+
+class ProfileUpdateRequest(BaseModel):
+    display_name: str
+    department: str = "Security Operations"
+
+@app.put("/api/auth/profile")
+def update_my_profile(req: ProfileUpdateRequest, session: dict = Depends(require_auth)):
+    conn = _get_db()
+    conn.execute(
+        "UPDATE users SET display_name = ?, department = ? WHERE username = ?",
+        (req.display_name.strip(), req.department.strip(), session["username"]),
+    )
+    conn.commit()
+    conn.close()
+    _append_audit_log(session["username"], "PROFILE_UPDATE", session["username"], f"dept={req.department.strip()}")
+    return {"status": "success", "display_name": req.display_name.strip(), "department": req.department.strip()}
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+@app.put("/api/auth/password")
+def change_my_password(req: PasswordChangeRequest, session: dict = Depends(require_auth)):
+    if len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New security key must be at least 6 characters.")
+    conn = _get_db()
+    user = conn.execute(
+        "SELECT password_hash FROM users WHERE username = ?", (session["username"],)
+    ).fetchone()
+    if not user or not _verify_password(req.current_password, user["password_hash"]):
+        conn.close()
+        raise HTTPException(status_code=401, detail="Current security key is incorrect.")
+    new_hash = _hash_password(req.new_password)
+    conn.execute("UPDATE users SET password_hash = ? WHERE username = ?", (new_hash, session["username"]))
+    conn.commit()
+    conn.close()
+    _cache_delete_user(session["username"])
+    _append_audit_log(session["username"], "PASSWORD_CHANGE", session["username"], "Security key rotated")
+    return {"status": "success", "message": "Security key updated."}
 
 @app.get("/api/users")
 def list_users(session: dict = Depends(require_role("Tier-3 Operator"))):
     conn = _get_db()
     rows = conn.execute(
-        "SELECT id, username, role, created_at FROM users ORDER BY id ASC"
+        "SELECT id, username, role, display_name, department, created_at FROM users ORDER BY id ASC"
     ).fetchall()
     conn.close()
     return {"users": [dict(r) for r in rows]}
