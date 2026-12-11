@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import copy
 import random
+import threading
 import time
 from datetime import datetime, timezone
 import redis
@@ -62,6 +63,7 @@ BENCHMARK_STATE = {
 }
 BENCHMARK_HISTORY: list[dict] = []
 _bench_start_time = time.time()
+_state_lock = threading.Lock()
 
 def _init_benchmark_state():
     """Seed benchmark state from mock data."""
@@ -176,12 +178,13 @@ def _apply_validation_drift():
     VALIDATION_STATE["pipeline_status"] = "evaluating"
 
 # ── SQLite User Database ─────────────────────────────────────
-DB_PATH = os.path.join(os.path.dirname(__file__), "networkguard_users.db")
+DB_PATH = os.getenv("NETWORKGUARD_DB_PATH", os.path.join(os.path.dirname(__file__), "networkguard_users.db"))
 
 def _get_db():
-    """Get a new SQLite connection (thread-safe: one per call)."""
-    conn = sqlite3.connect(DB_PATH)
+    """Get a new SQLite connection with WAL mode and busy timeout."""
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
     return conn
 
 def _hash_password(password: str) -> str:
@@ -337,6 +340,7 @@ def health_check():
     return {
         "status": "ok",
         "mode": "mock" if USE_MOCK_DATA else "bigquery",
+        "simulation": USE_MOCK_DATA,
         "cache": "redis" if redis_client else "disabled",
     }
 
@@ -504,6 +508,20 @@ def list_mitigations():
     conn.close()
     return {"blocked_ips": [dict(r) for r in rows]}
 
+class UnblockRequest(BaseModel):
+    source_ip: str
+
+@app.post("/api/mitigate/unblock")
+def mitigate_unblock(req: UnblockRequest, session: dict = Depends(require_auth)):
+    conn = _get_db()
+    cur = conn.execute("DELETE FROM blocked_ips WHERE source_ip = ?", (req.source_ip,))
+    conn.commit()
+    conn.close()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail=f"IP {req.source_ip} is not currently isolated.")
+    print(f"\n[ZERO TRUST POLICY ENFORCEMENT] {req.source_ip} released from quarantine by {session['username']}")
+    return {"status": "success", "message": f"IP {req.source_ip} released from quarantine."}
+
 def _zta_action(risk_score: float, predicted_label: str, source_ip: str) -> str:
     label_upper = str(predicted_label).upper()
     trust_score = 100 - risk_score
@@ -533,8 +551,9 @@ LIVE_FLOWS = []
 def add_live_flow(flow: FlowRequest):
     global LIVE_FLOWS
     flow_dict = flow.model_dump() if hasattr(flow, "model_dump") else flow.dict()
-    LIVE_FLOWS.insert(0, flow_dict)
-    LIVE_FLOWS = LIVE_FLOWS[:100]
+    with _state_lock:
+        LIVE_FLOWS.insert(0, flow_dict)
+        LIVE_FLOWS = LIVE_FLOWS[:100]
     return {"status": "success", "message": "Flow added successfully"}
 
 @app.get("/api/flows")
@@ -573,7 +592,8 @@ def get_flows(limit: int = 50):
             })
         flows_list = formatted
     blocked_ips = _get_blocked_ips()
-    combined = LIVE_FLOWS + flows_list
+    with _state_lock:
+        combined = [dict(f) for f in LIVE_FLOWS] + [dict(f) for f in flows_list]
     for item in combined:
         if item.get("source_ip") in blocked_ips:
             item["status"] = "Isolated"

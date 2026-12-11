@@ -46,6 +46,7 @@ export const LiveFeed: React.FC = () => {
   const [selectedRow, setSelectedRow] = useState<FlowRecord | null>(null);
 
   const { data: allData, loading } = useApi<FlowRecord[]>('/api/flows', 'flow_risk_scores', 2000);
+  const { data: health } = useApi<{ mode?: string; simulation?: boolean }>('/api/health', 'health');
   const attackTypes = allData ? ['ALL', ...Array.from(new Set(allData.map(r => r.predicted_label)))] : ['ALL'];
 
   const handleSort = (key: SortKey) => {
@@ -94,8 +95,14 @@ export const LiveFeed: React.FC = () => {
             <h1 className="text-2xl font-bold text-textMain tracking-tight">Zero-Trust Threat Feed</h1>
             <p className="text-textMuted text-sm mt-1">Continuous verification & dynamic authorization status • {filteredData.length} active sessions</p>
           </div>
-          <span className={`text-xs font-mono px-2 py-1 rounded self-start ${loading ? 'bg-medium/10 text-medium border-medium/20' : 'bg-benign/10 text-benign border-benign/20'} border`}>
-            {loading ? 'LOADING...' : 'DATA: LIVE'}
+          <span className={`text-xs font-mono px-2 py-1 rounded self-start ${
+            loading
+              ? 'bg-medium/10 text-medium border-medium/20'
+              : health?.simulation
+              ? 'bg-medium/10 text-medium border-medium/20'
+              : 'bg-benign/10 text-benign border-benign/20'
+          } border`}>
+            {loading ? 'LOADING...' : health?.simulation ? 'MODE: SIMULATION' : 'DATA: BIGQUERY LIVE'}
           </span>
         </header>
 

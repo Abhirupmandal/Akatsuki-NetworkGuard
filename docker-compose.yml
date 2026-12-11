@@ -1,0 +1,41 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: api_server/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      USE_MOCK_DATA: "true"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      NETWORKGUARD_DB_PATH: "/data/networkguard_users.db"
+    volumes:
+      - ng_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: "http://localhost:8000"
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+
+volumes:
+  ng_data:

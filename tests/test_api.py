@@ -1,0 +1,140 @@
+import os
+import sys
+import tempfile
+import importlib
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    db_file = tmp_path / "test_networkguard.db"
+    monkeypatch.setenv("NETWORKGUARD_DB_PATH", str(db_file))
+    monkeypatch.setenv("USE_MOCK_DATA", "true")
+
+    api_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "api_server"))
+    if api_dir not in sys.path:
+        sys.path.insert(0, api_dir)
+
+    import main as api_main
+    importlib.reload(api_main)
+    api_main._init_db()
+
+    with TestClient(api_main.app) as test_client:
+        yield test_client, api_main
+
+
+def test_health_endpoint_reports_simulation_mode(client):
+    test_client, _ = client
+    res = test_client.get("/api/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["mode"] == "mock"
+    assert body["simulation"] is True
+
+
+def test_protected_endpoints_require_bearer_token(client):
+    test_client, _ = client
+    res_block = test_client.post(
+        "/api/mitigate/block",
+        json={"source_ip": "10.0.0.5", "predicted_label": "DDoS", "risk_score": 90.0},
+    )
+    assert res_block.status_code == 401
+
+    res_bench = test_client.post("/api/benchmarks/run", json={"rows": 100000})
+    assert res_bench.status_code == 401
+
+    res_recal = test_client.post("/api/validation/recalibrate")
+    assert res_recal.status_code == 401
+
+
+def test_signup_login_pbkdf2_and_logout_revocation(client):
+    test_client, api_main = client
+
+    signup_res = test_client.post(
+        "/api/auth/signup",
+        json={"username": "analyst1", "password": "strongpassword123"},
+    )
+    assert signup_res.status_code == 200
+    token = signup_res.json()["token"]
+    assert token
+
+    # Verify stored password uses salted PBKDF2, not plaintext or raw sha256
+    conn = api_main._get_db()
+    row = conn.execute("SELECT password_hash FROM users WHERE username = 'analyst1'").fetchone()
+    conn.close()
+    assert row["password_hash"].startswith("pbkdf2_sha256$")
+
+    # Token works on protected endpoint
+    bench_res = test_client.post(
+        "/api/benchmarks/run",
+        json={"rows": 100000},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert bench_res.status_code == 200
+
+    # Logout invalidates token
+    logout_res = test_client.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    assert logout_res.status_code == 200
+
+    after_logout = test_client.post(
+        "/api/benchmarks/run",
+        json={"rows": 100000},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert after_logout.status_code == 401
+
+    # Wrong password rejected
+    bad_login = test_client.post(
+        "/api/auth/login",
+        json={"username": "analyst1", "password": "wrongpassword"},
+    )
+    assert bad_login.status_code == 401
+
+
+def test_soar_block_and_unblock_persistence(client):
+    test_client, _ = client
+    login_res = test_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "networkguard2026"},
+    )
+    assert login_res.status_code == 200
+    headers = {"Authorization": f"Bearer {login_res.json()['token']}"}
+
+    # Post a live flow and block its IP
+    flow_payload = {
+        "timestamp": "2026-12-11T08:00:00Z",
+        "source_ip": "198.51.100.42",
+        "dest_ip": "10.0.0.1",
+        "predicted_label": "DDoS",
+        "severity": 5,
+        "is_anomaly": 1,
+        "risk_score": 95.0,
+        "recommended_action": "REVOKE",
+        "status": "Open",
+    }
+    assert test_client.post("/api/flows", json=flow_payload).status_code == 200
+
+    block_res = test_client.post(
+        "/api/mitigate/block",
+        json={"source_ip": "198.51.100.42", "predicted_label": "DDoS", "risk_score": 95.0},
+        headers=headers,
+    )
+    assert block_res.status_code == 200
+
+    # Flows endpoint reflects persisted Isolated status
+    flows = test_client.get("/api/flows?limit=10").json()
+    matched = [f for f in flows if f["source_ip"] == "198.51.100.42"]
+    assert matched and matched[0]["status"] == "Isolated"
+
+    # Unblock releases host
+    unblock_res = test_client.post(
+        "/api/mitigate/unblock",
+        json={"source_ip": "198.51.100.42"},
+        headers=headers,
+    )
+    assert unblock_res.status_code == 200
+
+    mitigations = test_client.get("/api/mitigations").json()["blocked_ips"]
+    assert all(m["source_ip"] != "198.51.100.42" for m in mitigations)

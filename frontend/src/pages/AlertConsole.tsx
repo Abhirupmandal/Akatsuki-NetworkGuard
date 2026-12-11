@@ -43,30 +43,40 @@ export const AlertConsole: React.FC = () => {
   const [mitigationError, setMitigationError] = useState<string | null>(null);
 
   const handleAction = async (action: string, alert: Alert) => {
-    if (action === 'Block') {
+    if (action === 'Block' || action === 'Unblock') {
       setMitigating(alert.source_ip);
       setMitigationError(null);
+      const endpoint = action === 'Block' ? '/api/mitigate/block' : '/api/mitigate/unblock';
+      const payload =
+        action === 'Block'
+          ? {
+              source_ip: alert.source_ip,
+              predicted_label: alert.predicted_label,
+              risk_score: alert.risk_score,
+            }
+          : { source_ip: alert.source_ip };
       try {
-        const response = await fetch(getApiUrl('/api/mitigate/block'), {
+        const response = await fetch(getApiUrl(endpoint), {
           method: 'POST',
           headers: getAuthHeaders(),
-          body: JSON.stringify({
-            source_ip: alert.source_ip,
-            predicted_label: alert.predicted_label,
-            risk_score: alert.risk_score
-          })
+          body: JSON.stringify(payload),
         });
         const result = await response.json();
         if (!response.ok) {
           throw new Error(result.detail || `HTTP ${response.status}`);
         }
         if (result.status === 'success') {
-          setBlockedIps(prev => prev.includes(alert.source_ip) ? prev : [...prev, alert.source_ip]);
+          if (action === 'Block') {
+            setBlockedIps(prev => prev.includes(alert.source_ip) ? prev : [...prev, alert.source_ip]);
+          } else {
+            setBlockedIps(prev => prev.filter(ip => ip !== alert.source_ip));
+            alert.status = 'Open';
+          }
         }
       } catch (e) {
         const msg = e instanceof Error ? e.message : 'Mitigation request failed';
         console.error('Mitigation failed', e);
-        setMitigationError(`Failed to isolate ${alert.source_ip}: ${msg}`);
+        setMitigationError(`Failed to ${action.toLowerCase()} ${alert.source_ip}: ${msg}`);
       } finally {
         setMitigating(null);
       }
@@ -146,13 +156,23 @@ export const AlertConsole: React.FC = () => {
                         </div>
 
                         <div className="flex gap-2 mt-auto">
-                          <button 
-                            disabled={isBlocked || mitigating === alert.source_ip}
-                            onClick={() => handleAction('Block', alert)}
-                            className="flex-1 bg-critical/10 text-critical border border-critical/20 hover:bg-critical/20 disabled:bg-surfaceHover disabled:text-textMuted disabled:border-border px-3 py-1.5 rounded text-xs font-medium transition-colors"
-                          >
-                            {mitigating === alert.source_ip ? 'Isolating...' : isBlocked ? 'Isolated' : 'Enforce Revocation'}
-                          </button>
+                          {isBlocked ? (
+                            <button
+                              disabled={mitigating === alert.source_ip}
+                              onClick={() => handleAction('Unblock', alert)}
+                              className="flex-1 bg-benign/10 text-benign border border-benign/20 hover:bg-benign/20 disabled:opacity-50 px-3 py-1.5 rounded text-xs font-medium transition-colors"
+                            >
+                              {mitigating === alert.source_ip ? 'Releasing...' : 'Release Host'}
+                            </button>
+                          ) : (
+                            <button 
+                              disabled={mitigating === alert.source_ip}
+                              onClick={() => handleAction('Block', alert)}
+                              className="flex-1 bg-critical/10 text-critical border border-critical/20 hover:bg-critical/20 disabled:bg-surfaceHover disabled:text-textMuted disabled:border-border px-3 py-1.5 rounded text-xs font-medium transition-colors"
+                            >
+                              {mitigating === alert.source_ip ? 'Isolating...' : 'Enforce Revocation'}
+                            </button>
+                          )}
                           <button 
                             disabled={isBlocked}
                             onClick={() => handleAction('Investigate', alert)}
