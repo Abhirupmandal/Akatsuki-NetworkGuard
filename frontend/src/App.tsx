@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { NavSidebar } from './components/NavSidebar';
 import { LiveFeed } from './pages/LiveFeed';
@@ -18,6 +18,27 @@ function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     return !!localStorage.getItem('auth_token');
   });
+
+  useEffect(() => {
+    const token = localStorage.getItem('auth_token');
+    if (!token) return;
+    fetch(getApiUrl('/api/auth/me'), { headers: getAuthHeaders() })
+      .then(async res => {
+        if (res.status === 401) {
+          localStorage.removeItem('auth_token');
+          localStorage.removeItem('auth_user');
+          localStorage.removeItem('auth_role');
+          setIsAuthenticated(false);
+          return;
+        }
+        if (res.ok) {
+          const me = await res.json();
+          localStorage.setItem('auth_user', me.username);
+          localStorage.setItem('auth_role', me.role);
+        }
+      })
+      .catch(() => {});
+  }, [isAuthenticated]);
 
   const handleLogin = () => {
     setIsAuthenticated(true);
