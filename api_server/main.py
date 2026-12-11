@@ -25,7 +25,7 @@ app = FastAPI(title="NetworkGuard API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -383,7 +383,7 @@ def _zta_action(risk_score: float, predicted_label: str, source_ip: str) -> str:
     if trust_score < 15:
         return f"🔴 REVOKE ACCESS TOKEN — Active threat {label_upper} on {source_ip}. Terminate active sessions."
     elif trust_score < 35:
-        return f"轨迹 STEP-UP MFA REQUIRED — Abnormal {label_upper} pattern on {source_ip}. Force re-authentication."
+        return f"🟠 STEP-UP MFA REQUIRED — Abnormal {label_upper} pattern on {source_ip}. Force re-authentication."
     elif trust_score < 60:
         return f"🟡 ISOLATE HOST — Anomalous behavior from {source_ip}. Restrict access to Tier-1 network segment."
     else:
@@ -412,6 +412,7 @@ def add_live_flow(flow: FlowRequest):
 
 @app.get("/api/flows")
 def get_flows(limit: int = 50):
+    limit = max(1, min(limit, 500))
     flows_list = []
     if USE_MOCK_DATA:
         raw_flows = mock_data.get("flow_risk_scores", [])[:limit]

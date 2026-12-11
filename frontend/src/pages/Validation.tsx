@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Clock, Activity, RotateCcw, Layers } from 'lucide-react';
 import { useApi } from '../hooks/useApi';
@@ -77,11 +77,6 @@ export const Validation: React.FC = () => {
   // Poll every 5 seconds for live drift
   const { data, loading, mutate } = useApi<any>('/api/validation', '_PLACEHOLDER_NOTE', 5000);
   const [recalibrating, setRecalibrating] = useState(false);
-  const [tickCount, setTickCount] = useState(0);
-
-  useEffect(() => {
-    if (data?.last_updated) setTickCount(c => c + 1);
-  }, [data?.last_updated]);
 
   /* ── Recalibrate Handler ─────────────────────────────────── */
   const handleRecalibrate = async () => {

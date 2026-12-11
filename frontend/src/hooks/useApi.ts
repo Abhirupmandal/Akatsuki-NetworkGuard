@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import mockData from '../data/mock-data.json';
 import { getApiUrl } from '../config';
 
@@ -6,44 +6,44 @@ export function useApi<T>(
   endpoint: string,
   mockFallbackKey: string,
   pollIntervalMs?: number
-): { data: T | null; loading: boolean; error: Error | null } {
+): { data: T | null; loading: boolean; error: Error | null; mutate: () => Promise<void> } {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
+  const fetchData = useCallback(async (isInitial = false) => {
+    if (isInitial) setLoading(true);
+    try {
+      const response = await fetch(getApiUrl(endpoint));
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      const json = await response.json();
+      setData(json);
+      setError(null);
+    } catch (e) {
+      setData((mockData as Record<string, any>)[mockFallbackKey] as unknown as T ?? null);
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      if (isInitial) {
+        setLoading(false);
+      }
+    }
+  }, [endpoint, mockFallbackKey]);
+
   useEffect(() => {
     let active = true;
 
-    const fetchData = async (isInitial = false) => {
-      if (isInitial) setLoading(true);
-      try {
-        const response = await fetch(getApiUrl(endpoint));
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const json = await response.json();
-        if (active) {
-          setData(json);
-          setError(null);
-        }
-      } catch (e) {
-        if (active) {
-          setData((mockData as Record<string, any>)[mockFallbackKey] as unknown as T ?? null);
-          setError(e instanceof Error ? e : new Error(String(e)));
-        }
-      } finally {
-        if (active && isInitial) {
-          setLoading(false);
-        }
-      }
+    const runInitial = async () => {
+      if (!active) return;
+      await fetchData(true);
     };
+    runInitial();
 
-    fetchData(true);
-
-    let intervalId: any;
+    let intervalId: ReturnType<typeof setInterval> | undefined;
     if (pollIntervalMs) {
       intervalId = setInterval(() => {
-        fetchData(false);
+        if (active) fetchData(false);
       }, pollIntervalMs);
     }
 
@@ -51,7 +51,9 @@ export function useApi<T>(
       active = false;
       if (intervalId) clearInterval(intervalId);
     };
-  }, [endpoint, mockFallbackKey, pollIntervalMs]);
+  }, [fetchData, pollIntervalMs]);
 
-  return { data, loading, error };
+  const mutate = useCallback(() => fetchData(false), [fetchData]);
+
+  return { data, loading, error, mutate };
 }
