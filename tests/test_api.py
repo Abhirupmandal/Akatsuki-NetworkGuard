@@ -162,7 +162,12 @@ def test_multi_agent_orchestration_mitre_headers_and_audit_chain(client):
     )
     headers = {"Authorization": f"Bearer {login_res.json()['token']}"}
 
-    # Run 5-agent orchestration (including AdversarialAgent + Sigma/Suricata rules)
+    # Agent DAG topology
+    dag_res = test_client.get("/api/agents/topology")
+    assert dag_res.status_code == 200
+    assert dag_res.json()["total_agents"] == 8
+
+    # Run 8-agent hierarchical DAG + consensus orchestration
     inv_res = test_client.post(
         "/api/agents/investigate",
         json={"source_ip": "203.0.113.10", "predicted_label": "DDoS", "risk_score": 92.0},
@@ -170,7 +175,9 @@ def test_multi_agent_orchestration_mitre_headers_and_audit_chain(client):
     )
     assert inv_res.status_code == 200
     inv = inv_res.json()["investigation"]
-    assert len(inv["agents"]) == 5
+    assert len(inv["agents"]) == 8
+    assert inv["consensus"]["decision"] == "AUTHORIZED_CONTAINMENT"
+    assert len(inv["message_bus"]) == 5
     assert inv["mitre"]["technique_id"] == "T1498.001"
     assert inv["adversarial"]["robustness_score"] > 0
     assert "suricata_rule" in inv["rules"]

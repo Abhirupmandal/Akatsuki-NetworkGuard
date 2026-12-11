@@ -18,7 +18,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from pydantic import BaseModel
 from google.cloud import bigquery
 from typing import Any, Optional
-from soc_agents import SocOrchestrator, MITRE_ATTACK_KB, DEVSECOPS_PILLARS, resolve_mitre_mapping
+from soc_agents import SocOrchestrator, MITRE_ATTACK_KB, DEVSECOPS_PILLARS, AGENT_DAG_TOPOLOGY, resolve_mitre_mapping
 from soc_graph import build_attack_graph, simulate_quarantine_impact, generate_detection_rules
 
 PROJECT_ID = os.getenv("GCP_PROJECT_ID", "your-gcp-project-id")
@@ -830,10 +830,13 @@ class InvestigateRequest(BaseModel):
 
 @app.post("/api/agents/investigate")
 def run_agent_investigation(req: InvestigateRequest, session: dict = Depends(require_auth)):
-    """Execute the 5-agent SOC orchestration pipeline and persist the audit trail."""
+    """Execute the 8-agent hierarchical DAG & consensus SOC pipeline."""
     flow_payload = req.model_dump() if hasattr(req, "model_dump") else req.dict()
     is_isolated = req.source_ip in _get_blocked_ips()
-    result = orchestrator.investigate(flow_payload, is_already_isolated=is_isolated)
+    recent_flows = get_flows(limit=100)
+    result = orchestrator.investigate(
+        flow_payload, is_already_isolated=is_isolated, recent_flows=recent_flows
+    )
     result["rules"] = generate_detection_rules(
         req.source_ip, req.dest_ip, req.predicted_label, result["mitre"], req.risk_score
     )
@@ -864,6 +867,11 @@ def run_agent_investigation(req: InvestigateRequest, session: dict = Depends(req
         f"{result['investigation_id']} -> {result['recommended_action']}",
     )
     return {"status": "success", "investigation": result}
+
+@app.get("/api/agents/topology")
+def get_agent_dag_topology():
+    """Return the 8-agent hierarchical DAG execution topology."""
+    return {"stages": AGENT_DAG_TOPOLOGY, "total_agents": 8}
 
 @app.get("/api/agents/runs")
 def list_agent_investigations(limit: int = 20):

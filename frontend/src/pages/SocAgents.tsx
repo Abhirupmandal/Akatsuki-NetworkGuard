@@ -14,8 +14,11 @@ interface FlowRecord {
 
 interface AgentStep {
   agent: string;
+  stage?: number;
   role: string;
   status: string;
+  vote?: string;
+  confidence?: number;
   summary: string;
 }
 
@@ -29,6 +32,13 @@ interface Investigation {
   duration_ms: number;
   recommended_action: string;
   playbook: string[];
+  message_bus?: Array<{ from: string; to: string; type: string; detail: string }>;
+  consensus?: {
+    quorum_score: number;
+    decision: string;
+    dissenters: string[];
+    votes: Array<{ agent: string; vote: string; weight: number; confidence: number }>;
+  };
   adversarial?: {
     robustness_score: number;
     perturbed_risk_score: number;
@@ -155,7 +165,7 @@ export const SocAgents: React.FC = () => {
             </h1>
           </div>
           <p className="text-textMuted text-sm mt-1">
-            5-Agent Orchestration · Adversarial ML Probe · Lateral Movement Blast Radius · Sigma/Suricata Rules · 10-Pillar DevSecOps
+            8-Agent Hierarchical DAG &amp; Consensus Orchestration · Adversarial ML Probe · Blast Radius · Sigma/Suricata · 10-Pillar DevSecOps
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -178,15 +188,15 @@ export const SocAgents: React.FC = () => {
         </div>
       </header>
 
-      {/* 5-Agent Orchestrator */}
+      {/* 8-Agent Orchestrator */}
       <section className="bg-surface border border-border rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-textMain flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-low" /> 5-Agent Autonomous SOC Pipeline
+              <Cpu className="w-4 h-4 text-low" /> 8-Agent Hierarchical DAG &amp; Consensus Pipeline
             </h2>
             <p className="text-xs text-textMuted mt-0.5">
-              TriageAgent → MitreIntelAgent → ForensicAgent → AdversarialAgent → ResponderAgent
+              Stage 1 Parallel [Triage, MITRE, ThreatHunt, Adversarial] → Stage 2 [Forensic, Compliance] → Stage 3 [ConsensusJudge] → Stage 4 [Responder]
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -207,7 +217,7 @@ export const SocAgents: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-low/15 text-low border border-low/30 hover:bg-low/25 disabled:opacity-50"
             >
               <Play className="w-3.5 h-3.5" />
-              {running ? 'Orchestrating...' : 'Run 5-Agent Investigation'}
+              {running ? 'Orchestrating...' : 'Run 8-Agent DAG'}
             </button>
           </div>
         </div>
@@ -225,20 +235,55 @@ export const SocAgents: React.FC = () => {
 
         {activeInv && (
           <div className="space-y-4 pt-2">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
               {activeInv.agents.map((step, idx) => (
                 <div key={step.agent} className="bg-background/60 border border-border rounded-lg p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-mono font-bold text-low">
-                      0{idx + 1}. {step.agent}
+                      S{step.stage ?? idx + 1} · {step.agent}
                     </span>
                     <CheckCircle2 className="w-3.5 h-3.5 text-benign" />
                   </div>
                   <p className="text-[11px] text-textMuted">{step.role}</p>
+                  {step.vote && (
+                    <div className="text-[10px] font-mono text-medium">
+                      Vote: {step.vote} ({Math.round((step.confidence ?? 0.9) * 100)}%)
+                    </div>
+                  )}
                   <p className="text-xs text-textMain leading-relaxed pt-1">{step.summary}</p>
                 </div>
               ))}
             </div>
+
+            {activeInv.consensus && activeInv.message_bus && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-background/60 border border-border rounded-lg p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="uppercase text-textMuted">Consensus Quorum Matrix</span>
+                    <span className="text-benign font-bold">
+                      {activeInv.consensus.quorum_score}% → {activeInv.consensus.decision}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {activeInv.consensus.votes.map(v => (
+                      <span key={v.agent} className="text-[11px] font-mono px-2 py-1 rounded bg-surface border border-border text-textMain">
+                        {v.agent}: <strong className={v.vote === 'CONTAIN' ? 'text-critical' : 'text-medium'}>{v.vote}</strong> (w={v.weight})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="bg-background/60 border border-border rounded-lg p-4 space-y-2">
+                  <div className="text-xs font-mono uppercase text-textMuted">Inter-Agent Message Bus</div>
+                  <div className="space-y-1 text-[11px] font-mono">
+                    {activeInv.message_bus.map((m, i) => (
+                      <div key={i} className="text-textMain">
+                        <span className="text-low">[{m.type}]</span> {m.from} → {m.to}: <span className="text-textMuted">{m.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="bg-background/60 border border-border rounded-lg p-4 flex flex-col justify-between gap-3">
