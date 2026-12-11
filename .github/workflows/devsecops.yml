@@ -93,7 +93,7 @@ jobs:
           for i in $(seq 1 20); do
             curl -sf http://127.0.0.1:8000/api/health && break || sleep 1
           done
-          curl -sfI http://127.0.0.1:8000/api/health | grep -qi "x-frame-options: DENY"
+          curl -sD - -o /dev/null http://127.0.0.1:8000/api/health | grep -qi "x-frame-options: DENY"
           CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8000/api/agents/investigate -H "Content-Type: application/json" -d '{"source_ip":"1.2.3.4","predicted_label":"DDoS"}')
           test "$CODE" = "401"
           docker rm -f ng-dast
