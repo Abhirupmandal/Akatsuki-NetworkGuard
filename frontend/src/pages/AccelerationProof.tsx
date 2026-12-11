@@ -6,7 +6,7 @@ import {
 } from 'recharts';
 import { Zap, Cpu, TrendingUp, Activity, Play, Clock, Layers, CircleDot } from 'lucide-react';
 import { useApi } from '../hooks/useApi';
-import { getApiUrl } from '../config';
+import { getApiUrl, getAuthHeaders } from '../config';
 
 /* ── Animated number hook (supports changing targets) ──────── */
 function useAnimatedValue(target: number, duration = 800) {
@@ -139,7 +139,7 @@ export const AccelerationProof: React.FC = () => {
     try {
       const res = await fetch(getApiUrl('/api/benchmarks/run'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ rows: rows || null }),
       });
       if (res.ok) {

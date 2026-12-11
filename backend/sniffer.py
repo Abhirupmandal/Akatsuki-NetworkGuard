@@ -13,6 +13,16 @@ except ImportError:
     SCAPY_AVAILABLE = False
 
 flows = {}
+MAX_TRACKED_FLOWS = 5000
+FLOW_TTL_SECONDS = 300
+
+def _evict_stale_flows(current_time):
+    expired = [k for k, v in flows.items() if current_time - v.get("last_seen", v["start"]) > FLOW_TTL_SECONDS]
+    for k in expired:
+        del flows[k]
+    if len(flows) >= MAX_TRACKED_FLOWS:
+        oldest_key = min(flows, key=lambda k: flows[k].get("last_seen", flows[k]["start"]))
+        del flows[oldest_key]
 
 def post_flow_to_api(src_ip, dest_ip, label, risk_score):
     severity_map = {
@@ -60,17 +70,27 @@ def process_packet(packet):
         if flags & 0x02:
             has_syn = 1
     if flow_key not in flows:
+        if len(flows) >= MAX_TRACKED_FLOWS:
+            _evict_stale_flows(current_time)
         flows[flow_key] = {
             "start": current_time,
+            "last_seen": current_time,
             "packets": 1,
             "bytes": pkt_len,
             "syn_count": has_syn
         }
     else:
         flow = flows[flow_key]
-        flow["packets"] += 1
-        flow["bytes"] += pkt_len
-        flow["syn_count"] += has_syn
+        if current_time - flow["start"] > FLOW_TTL_SECONDS:
+            flow["start"] = current_time
+            flow["packets"] = 1
+            flow["bytes"] = pkt_len
+            flow["syn_count"] = has_syn
+        else:
+            flow["packets"] += 1
+            flow["bytes"] += pkt_len
+            flow["syn_count"] += has_syn
+        flow["last_seen"] = current_time
         duration = max(0.001, current_time - flow["start"])
         pkt_rate = flow["packets"] / duration
         risk_score = 0

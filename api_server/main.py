@@ -3,6 +3,7 @@ from dotenv import load_dotenv
 load_dotenv()
 import json
 import hashlib
+import hmac
 import secrets
 import sqlite3
 import copy
@@ -10,7 +11,7 @@ import random
 import time
 from datetime import datetime, timezone
 import redis
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from google.cloud import bigquery
@@ -183,8 +184,26 @@ def _get_db():
     conn.row_factory = sqlite3.Row
     return conn
 
+def _hash_password(password: str) -> str:
+    """Hash a password using salted PBKDF2-HMAC-SHA256."""
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+    return f"pbkdf2_sha256${salt}${dk}"
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a password against PBKDF2-HMAC-SHA256 (or legacy unsalted SHA-256)."""
+    if stored_hash.startswith("pbkdf2_sha256$"):
+        parts = stored_hash.split("$", 2)
+        if len(parts) != 3:
+            return False
+        _, salt, expected_dk = parts
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+        return hmac.compare_digest(dk, expected_dk)
+    legacy_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy_hash, stored_hash)
+
 def _init_db():
-    """Create users table and seed the default admin account."""
+    """Create users, sessions, and blocked_ips tables and seed default admin."""
     conn = _get_db()
     cursor = conn.cursor()
     cursor.execute("""
@@ -196,8 +215,25 @@ def _init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            role TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS blocked_ips (
+            source_ip TEXT PRIMARY KEY,
+            predicted_label TEXT NOT NULL,
+            risk_score REAL NOT NULL,
+            blocked_by TEXT NOT NULL,
+            blocked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     # Seed default admin if not already present
-    admin_hash = hashlib.sha256("networkguard2026".encode()).hexdigest()
+    admin_hash = _hash_password("networkguard2026")
     cursor.execute(
         "INSERT OR IGNORE INTO users (username, password_hash, role) VALUES (?, ?, ?)",
         ("admin", admin_hash, "Tier-3 Operator")
@@ -308,6 +344,72 @@ class AuthRequest(BaseModel):
     username: str
     password: str
 
+def _create_session(username: str, role: str) -> str:
+    """Issue and persist a bearer session token in SQLite and Redis."""
+    token = secrets.token_hex(24)
+    conn = _get_db()
+    conn.execute(
+        "INSERT INTO sessions (token, username, role) VALUES (?, ?, ?)",
+        (token, username, role)
+    )
+    conn.commit()
+    conn.close()
+    if redis_client:
+        try:
+            key = f"ng:session:{token}"
+            redis_client.hset(key, mapping={"username": username, "role": role})
+            redis_client.expire(key, REDIS_TTL)
+        except Exception:
+            pass
+    return token
+
+def _get_session(token: str):
+    """Look up an active session token in Redis, falling back to SQLite."""
+    if redis_client:
+        try:
+            data = redis_client.hgetall(f"ng:session:{token}")
+            if data and "username" in data:
+                return data
+        except Exception:
+            pass
+    conn = _get_db()
+    row = conn.execute(
+        "SELECT username, role FROM sessions WHERE token = ?", (token,)
+    ).fetchone()
+    conn.close()
+    if row:
+        return {"username": row["username"], "role": row["role"]}
+    return None
+
+def _delete_session(token: str):
+    """Revoke a session token from SQLite and Redis."""
+    conn = _get_db()
+    conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    conn.commit()
+    conn.close()
+    if redis_client:
+        try:
+            redis_client.delete(f"ng:session:{token}")
+        except Exception:
+            pass
+
+def require_auth(authorization: Optional[str] = Header(default=None)):
+    """Validate Bearer token on protected endpoints."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header.")
+    token = authorization[len("Bearer "):].strip()
+    session = _get_session(token)
+    if not session:
+        raise HTTPException(status_code=401, detail="Session expired or invalid.")
+    return session
+
+def _get_blocked_ips() -> set[str]:
+    """Return the set of currently isolated source IPs from SQLite."""
+    conn = _get_db()
+    rows = conn.execute("SELECT source_ip FROM blocked_ips").fetchall()
+    conn.close()
+    return {r["source_ip"] for r in rows}
+
 @app.post("/api/auth/signup")
 def signup(req: AuthRequest):
     username = req.username.strip().lower()
@@ -315,7 +417,7 @@ def signup(req: AuthRequest):
         raise HTTPException(status_code=400, detail="Username and password are required.")
     if len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Security key must be at least 6 characters.")
-    password_hash = hashlib.sha256(req.password.encode()).hexdigest()
+    password_hash = _hash_password(req.password)
     role = "Tier-1 Analyst"
     # Write to SQLite (source of truth)
     conn = _get_db()
@@ -331,7 +433,7 @@ def signup(req: AuthRequest):
     conn.close()
     # Write-through to Redis cache
     _cache_set_user(username, password_hash, role)
-    token = secrets.token_hex(16)
+    token = _create_session(username, role)
     print(f"\n[AUTH] [OK] New operator registered: {username} (Role: {role})")
     return {"status": "success", "token": token, "username": username, "role": role}
 
@@ -341,10 +443,9 @@ def login(req: AuthRequest):
     # 1️⃣  Try Redis cache first (sub-millisecond lookup)
     cached = _cache_get_user(username)
     if cached:
-        password_hash = hashlib.sha256(req.password.encode()).hexdigest()
-        if password_hash != cached["password_hash"]:
+        if not _verify_password(req.password, cached["password_hash"]):
             raise HTTPException(status_code=401, detail="SECURE HANDSHAKE REJECTED: Invalid security key.")
-        token = secrets.token_hex(16)
+        token = _create_session(username, cached["role"])
         print(f"\n[AUTH] Operator authenticated (CACHE HIT): {username} (Role: {cached['role']})")
         return {"status": "success", "token": token, "username": username, "role": cached["role"]}
     # 2️⃣  Cache miss — fall back to SQLite
@@ -355,14 +456,19 @@ def login(req: AuthRequest):
     conn.close()
     if not user:
         raise HTTPException(status_code=401, detail="Operator handle not found.")
-    password_hash = hashlib.sha256(req.password.encode()).hexdigest()
-    if password_hash != user["password_hash"]:
+    if not _verify_password(req.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="SECURE HANDSHAKE REJECTED: Invalid security key.")
     # Populate cache for next login
     _cache_set_user(username, user["password_hash"], user["role"])
-    token = secrets.token_hex(16)
+    token = _create_session(username, user["role"])
     print(f"\n[AUTH] Operator authenticated (DB -> cached): {username} (Role: {user['role']})")
     return {"status": "success", "token": token, "username": username, "role": user["role"]}
+
+@app.post("/api/auth/logout")
+def logout(authorization: Optional[str] = Header(default=None)):
+    if authorization and authorization.startswith("Bearer "):
+        _delete_session(authorization[len("Bearer "):].strip())
+    return {"status": "success"}
 
 class BlockRequest(BaseModel):
     source_ip: str
@@ -370,12 +476,33 @@ class BlockRequest(BaseModel):
     risk_score: float
 
 @app.post("/api/mitigate/block")
-def mitigate_block(req: BlockRequest):
-    print(f"\n[ZERO TRUST POLICY ENFORCEMENT] [ALERT] threat activity detected from {req.source_ip} ({req.predicted_label}, Risk: {req.risk_score})")
-    print(f"[ZERO TRUST POLICY ENFORCEMENT] Deploying access restriction rule to local firewalls...")
-    print(f"[ZERO TRUST POLICY ENFORCEMENT] Revoking OIDC tokens and placing {req.source_ip} in quarantine segment VLAN-99.")
-    print(f"[ZERO TRUST POLICY ENFORCEMENT] Action successfully executed.\n")
+def mitigate_block(req: BlockRequest, session: dict = Depends(require_auth)):
+    conn = _get_db()
+    conn.execute(
+        """
+        INSERT INTO blocked_ips (source_ip, predicted_label, risk_score, blocked_by)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(source_ip) DO UPDATE SET
+            predicted_label = excluded.predicted_label,
+            risk_score = excluded.risk_score,
+            blocked_by = excluded.blocked_by,
+            blocked_at = CURRENT_TIMESTAMP
+        """,
+        (req.source_ip, req.predicted_label, req.risk_score, session["username"])
+    )
+    conn.commit()
+    conn.close()
+    print(f"\n[ZERO TRUST POLICY ENFORCEMENT] [ALERT] {req.source_ip} isolated by {session['username']} ({req.predicted_label}, Risk: {req.risk_score})")
     return {"status": "success", "message": f"IP {req.source_ip} isolated from network segment. Access revoked."}
+
+@app.get("/api/mitigations")
+def list_mitigations():
+    conn = _get_db()
+    rows = conn.execute(
+        "SELECT source_ip, predicted_label, risk_score, blocked_by, blocked_at FROM blocked_ips ORDER BY blocked_at DESC"
+    ).fetchall()
+    conn.close()
+    return {"blocked_ips": [dict(r) for r in rows]}
 
 def _zta_action(risk_score: float, predicted_label: str, source_ip: str) -> str:
     label_upper = str(predicted_label).upper()
@@ -433,7 +560,7 @@ def get_flows(limit: int = 50):
             sip = r.get("Source IP", "Unknown")
             label = r.get("predicted_label", "BENIGN")
             formatted.append({
-                "timestamp": "2026-07-04T12:00:00Z",
+                "timestamp": r.get("timestamp") or datetime.now(timezone.utc).isoformat(),
                 "source_ip": sip,
                 "dest_ip": r.get("Destination IP", "Unknown"),
                 "predicted_label": label,
@@ -445,7 +572,11 @@ def get_flows(limit: int = 50):
                 "features": json.loads(r.get("top_contributing_features", "[]")) if isinstance(r.get("top_contributing_features"), str) else []
             })
         flows_list = formatted
+    blocked_ips = _get_blocked_ips()
     combined = LIVE_FLOWS + flows_list
+    for item in combined:
+        if item.get("source_ip") in blocked_ips:
+            item["status"] = "Isolated"
     return combined[:limit]
 
 @app.get("/api/kpis")
@@ -507,7 +638,7 @@ class BenchmarkRunRequest(BaseModel):
     rows: Optional[int] = None
 
 @app.post("/api/benchmarks/run")
-def run_benchmark(req: BenchmarkRunRequest):
+def run_benchmark(req: BenchmarkRunRequest, session: dict = Depends(require_auth)):
     """Trigger a new benchmark run at a given scale."""
     row_count = req.rows or random.choice([100_000, 250_000, 500_000, 1_000_000, 2_000_000, 5_000_000])
     if row_count < 1000 or row_count > 50_000_000:
@@ -547,11 +678,11 @@ def get_validation():
             })
     return {
         "validation_per_class": per_class,
-        "confusion_matrix": mock_data.get("confusion_matrix", {})
+        "confusion_matrix": {}
     }
 
 @app.post("/api/validation/recalibrate")
-def recalibrate_validation():
+def recalibrate_validation(session: dict = Depends(require_auth)):
     """Simulate a model recalibration event that bumps up baseline metrics."""
     _init_validation_state()
     for cls in VALIDATION_STATE["validation_per_class"]:

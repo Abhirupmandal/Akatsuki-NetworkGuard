@@ -14,3 +14,12 @@ export function getApiUrl(endpoint: string): string {
   
   return `${base}${path}`;
 }
+
+export function getAuthHeaders(): Record<string, string> {
+  const token = localStorage.getItem('auth_token');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}

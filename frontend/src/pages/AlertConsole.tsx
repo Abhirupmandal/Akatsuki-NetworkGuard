@@ -5,7 +5,7 @@ import { SeverityBadge } from '../components/SeverityBadge';
 import { RiskScoreBar } from '../components/RiskScoreBar';
 import { cn } from '../lib/utils';
 import { useApi } from '../hooks/useApi';
-import { getApiUrl } from '../config';
+import { getApiUrl, getAuthHeaders } from '../config';
 
 interface Alert {
   timestamp: string;
@@ -40,16 +40,16 @@ export const AlertConsole: React.FC = () => {
   const { data: flows, loading } = useApi<Alert[]>('/api/flows', 'flow_risk_scores', 2000);
   const [mitigating, setMitigating] = useState<string | null>(null);
   const [blockedIps, setBlockedIps] = useState<string[]>([]);
+  const [mitigationError, setMitigationError] = useState<string | null>(null);
 
   const handleAction = async (action: string, alert: Alert) => {
     if (action === 'Block') {
       setMitigating(alert.source_ip);
+      setMitigationError(null);
       try {
         const response = await fetch(getApiUrl('/api/mitigate/block'), {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: getAuthHeaders(),
           body: JSON.stringify({
             source_ip: alert.source_ip,
             predicted_label: alert.predicted_label,
@@ -57,14 +57,16 @@ export const AlertConsole: React.FC = () => {
           })
         });
         const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.detail || `HTTP ${response.status}`);
+        }
         if (result.status === 'success') {
-          setBlockedIps(prev => [...prev, alert.source_ip]);
-          alert.status = 'Isolated';
+          setBlockedIps(prev => prev.includes(alert.source_ip) ? prev : [...prev, alert.source_ip]);
         }
       } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Mitigation request failed';
         console.error('Mitigation failed', e);
-        setBlockedIps(prev => [...prev, alert.source_ip]);
-        alert.status = 'Isolated';
+        setMitigationError(`Failed to isolate ${alert.source_ip}: ${msg}`);
       } finally {
         setMitigating(null);
       }
@@ -90,6 +92,13 @@ export const AlertConsole: React.FC = () => {
           </span>
         </header>
 
+        {mitigationError && (
+          <div className="mb-4 bg-critical/10 border border-critical/30 rounded-lg px-4 py-2.5 text-xs font-mono text-critical flex items-center justify-between">
+            <span>{mitigationError}</span>
+            <button onClick={() => setMitigationError(null)} className="ml-4 hover:underline">Dismiss</button>
+          </div>
+        )}
+
         <div className="flex gap-6 h-full min-h-0 overflow-x-auto pb-4">
           {severityColumns.map((col) => {
             const columnAlerts = flows.filter(a => a.severity === col.level);
@@ -106,7 +115,7 @@ export const AlertConsole: React.FC = () => {
                 
                 <div className="flex-1 overflow-y-auto space-y-4 pr-2">
                   {columnAlerts.map((alert, i) => {
-                    const isBlocked = blockedIps.includes(alert.source_ip);
+                    const isBlocked = blockedIps.includes(alert.source_ip) || alert.status === 'Isolated';
                     const trustScore = Math.max(0, 100 - alert.risk_score);
                     const mitre = getMitreTag(alert.predicted_label);
                     return (

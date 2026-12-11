@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Clock, Activity, RotateCcw, Layers } from 'lucide-react';
 import { useApi } from '../hooks/useApi';
-import { getApiUrl } from '../config';
+import { getApiUrl, getAuthHeaders } from '../config';
 
 /* ── Animated number hook ──────────────────────────────────── */
 function useAnimatedValue(target: number, duration = 800) {
@@ -82,7 +82,10 @@ export const Validation: React.FC = () => {
   const handleRecalibrate = async () => {
     setRecalibrating(true);
     try {
-      const res = await fetch(getApiUrl('/api/validation/recalibrate'), { method: 'POST' });
+      const res = await fetch(getApiUrl('/api/validation/recalibrate'), {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
       if (res.ok) {
         await mutate(); // Force immediate re-fetch
       }

@@ -9,6 +9,7 @@ import { Trends } from './pages/Trends';
 import { AccelerationProof } from './pages/AccelerationProof';
 import { Validation } from './pages/Validation';
 import { Login } from './pages/Login';
+import { getApiUrl, getAuthHeaders } from './config';
 
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
@@ -20,6 +21,10 @@ function App() {
   };
 
   const handleLogout = () => {
+    fetch(getApiUrl('/api/auth/logout'), {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    }).catch(() => {});
     localStorage.removeItem('auth_token');
     localStorage.removeItem('auth_user');
     localStorage.removeItem('auth_role');
