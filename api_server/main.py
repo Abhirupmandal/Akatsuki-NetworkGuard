@@ -12,11 +12,13 @@ import threading
 import time
 from datetime import datetime, timezone
 import redis
-from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from pydantic import BaseModel
 from google.cloud import bigquery
 from typing import Any, Optional
+from soc_agents import SocOrchestrator, MITRE_ATTACK_KB, DEVSECOPS_PILLARS, resolve_mitre_mapping
 
 PROJECT_ID = os.getenv("GCP_PROJECT_ID", "your-gcp-project-id")
 BIGQUERY_DATASET = os.getenv("BIGQUERY_DATASET", "networkguard_dataset")
@@ -24,6 +26,18 @@ USE_MOCK_DATA = os.getenv("USE_MOCK_DATA", "true").lower() == "true"
 
 app = FastAPI(title="NetworkGuard API")
 
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
+        return response
+
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -31,6 +45,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+orchestrator = SocOrchestrator()
 
 client = None
 if not USE_MOCK_DATA:
@@ -235,6 +250,29 @@ def _init_db():
             blocked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target TEXT NOT NULL,
+            details TEXT NOT NULL,
+            prev_hash TEXT NOT NULL,
+            entry_hash TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS agent_investigations (
+            investigation_id TEXT PRIMARY KEY,
+            timestamp TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            source_ip TEXT NOT NULL,
+            predicted_label TEXT NOT NULL,
+            recommended_action TEXT NOT NULL,
+            result_json TEXT NOT NULL
+        )
+    """)
     # Seed default admin if not already present
     admin_hash = _hash_password("networkguard2026")
     cursor.execute(
@@ -414,6 +452,44 @@ def _get_blocked_ips() -> set[str]:
     conn.close()
     return {r["source_ip"] for r in rows}
 
+def _append_audit_log(actor: str, action: str, target: str, details: str = "") -> str:
+    """Append a tamper-evident SHA-256 hash-chained entry to audit_logs."""
+    ts = datetime.now(timezone.utc).isoformat()
+    with _state_lock:
+        conn = _get_db()
+        last = conn.execute("SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1").fetchone()
+        prev_hash = last["entry_hash"] if last else "GENESIS"
+        payload = f"{ts}|{actor}|{action}|{target}|{details}|{prev_hash}"
+        entry_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        conn.execute(
+            """
+            INSERT INTO audit_logs (timestamp, actor, action, target, details, prev_hash, entry_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (ts, actor, action, target, details, prev_hash, entry_hash),
+        )
+        conn.commit()
+        conn.close()
+    return entry_hash
+
+def _verify_audit_chain() -> dict[str, Any]:
+    """Verify cryptographic integrity of the entire audit_logs hash chain."""
+    conn = _get_db()
+    rows = conn.execute(
+        "SELECT id, timestamp, actor, action, target, details, prev_hash, entry_hash FROM audit_logs ORDER BY id ASC"
+    ).fetchall()
+    conn.close()
+    expected_prev = "GENESIS"
+    for r in rows:
+        if r["prev_hash"] != expected_prev:
+            return {"valid": False, "entries": len(rows), "broken_at_id": r["id"]}
+        payload = f"{r['timestamp']}|{r['actor']}|{r['action']}|{r['target']}|{r['details']}|{r['prev_hash']}"
+        recomputed = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        if not hmac.compare_digest(recomputed, r["entry_hash"]):
+            return {"valid": False, "entries": len(rows), "broken_at_id": r["id"]}
+        expected_prev = r["entry_hash"]
+    return {"valid": True, "entries": len(rows), "head_hash": expected_prev}
+
 @app.post("/api/auth/signup")
 def signup(req: AuthRequest):
     username = req.username.strip().lower()
@@ -438,6 +514,7 @@ def signup(req: AuthRequest):
     # Write-through to Redis cache
     _cache_set_user(username, password_hash, role)
     token = _create_session(username, role)
+    _append_audit_log(username, "AUTH_SIGNUP", username, f"Role: {role}")
     print(f"\n[AUTH] [OK] New operator registered: {username} (Role: {role})")
     return {"status": "success", "token": token, "username": username, "role": role}
 
@@ -450,6 +527,7 @@ def login(req: AuthRequest):
         if not _verify_password(req.password, cached["password_hash"]):
             raise HTTPException(status_code=401, detail="SECURE HANDSHAKE REJECTED: Invalid security key.")
         token = _create_session(username, cached["role"])
+        _append_audit_log(username, "AUTH_LOGIN", username, "Cache hit")
         print(f"\n[AUTH] Operator authenticated (CACHE HIT): {username} (Role: {cached['role']})")
         return {"status": "success", "token": token, "username": username, "role": cached["role"]}
     # 2️⃣  Cache miss — fall back to SQLite
@@ -465,6 +543,7 @@ def login(req: AuthRequest):
     # Populate cache for next login
     _cache_set_user(username, user["password_hash"], user["role"])
     token = _create_session(username, user["role"])
+    _append_audit_log(username, "AUTH_LOGIN", username, "SQLite verified")
     print(f"\n[AUTH] Operator authenticated (DB -> cached): {username} (Role: {user['role']})")
     return {"status": "success", "token": token, "username": username, "role": user["role"]}
 
@@ -496,6 +575,7 @@ def mitigate_block(req: BlockRequest, session: dict = Depends(require_auth)):
     )
     conn.commit()
     conn.close()
+    _append_audit_log(session["username"], "SOAR_BLOCK", req.source_ip, f"{req.predicted_label} (Risk {req.risk_score})")
     print(f"\n[ZERO TRUST POLICY ENFORCEMENT] [ALERT] {req.source_ip} isolated by {session['username']} ({req.predicted_label}, Risk: {req.risk_score})")
     return {"status": "success", "message": f"IP {req.source_ip} isolated from network segment. Access revoked."}
 
@@ -519,6 +599,7 @@ def mitigate_unblock(req: UnblockRequest, session: dict = Depends(require_auth))
     conn.close()
     if cur.rowcount == 0:
         raise HTTPException(status_code=404, detail=f"IP {req.source_ip} is not currently isolated.")
+    _append_audit_log(session["username"], "SOAR_UNBLOCK", req.source_ip, "Released from quarantine")
     print(f"\n[ZERO TRUST POLICY ENFORCEMENT] {req.source_ip} released from quarantine by {session['username']}")
     return {"status": "success", "message": f"IP {req.source_ip} released from quarantine."}
 
@@ -721,6 +802,105 @@ def get_trends(window: str):
 @app.get("/api/explainability")
 def get_explainability():
     return mock_data.get("explainability", {})
+
+class InvestigateRequest(BaseModel):
+    source_ip: str
+    dest_ip: str = "10.0.0.1"
+    predicted_label: str
+    severity: int = 4
+    is_anomaly: int = 1
+    risk_score: float = 80.0
+    features: Optional[list[dict[str, Any]]] = None
+
+@app.post("/api/agents/investigate")
+def run_agent_investigation(req: InvestigateRequest, session: dict = Depends(require_auth)):
+    """Execute the 4-agent SOC orchestration pipeline and persist the audit trail."""
+    flow_payload = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+    is_isolated = req.source_ip in _get_blocked_ips()
+    result = orchestrator.investigate(flow_payload, is_already_isolated=is_isolated)
+
+    conn = _get_db()
+    conn.execute(
+        """
+        INSERT INTO agent_investigations (
+            investigation_id, timestamp, actor, source_ip, predicted_label, recommended_action, result_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            result["investigation_id"],
+            result["timestamp"],
+            session["username"],
+            req.source_ip,
+            req.predicted_label,
+            result["recommended_action"],
+            json.dumps(result),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    _append_audit_log(
+        session["username"],
+        "AGENT_INVESTIGATE",
+        req.source_ip,
+        f"{result['investigation_id']} -> {result['recommended_action']}",
+    )
+    return {"status": "success", "investigation": result}
+
+@app.get("/api/agents/runs")
+def list_agent_investigations(limit: int = 20):
+    limit = max(1, min(limit, 100))
+    conn = _get_db()
+    rows = conn.execute(
+        "SELECT result_json FROM agent_investigations ORDER BY timestamp DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    conn.close()
+    return {"investigations": [json.loads(r["result_json"]) for r in rows]}
+
+@app.get("/api/mitre/matrix")
+def get_mitre_matrix():
+    """Return full MITRE ATT&CK v15 & D3FEND mappings enriched with live detection counts."""
+    flows = get_flows(limit=100)
+    counts: dict[str, int] = {}
+    for f in flows:
+        m = resolve_mitre_mapping(f.get("predicted_label", "BENIGN"))
+        tid = m["technique_id"]
+        counts[tid] = counts.get(tid, 0) + 1
+
+    matrix = []
+    for attack_class, info in MITRE_ATTACK_KB.items():
+        if attack_class == "BENIGN":
+            continue
+        matrix.append({
+            "attack_class": attack_class,
+            "detections": counts.get(info["technique_id"], 0),
+            **info,
+        })
+    return {"matrix": matrix, "total_mapped_detections": sum(m["detections"] for m in matrix)}
+
+@app.get("/api/audit/logs")
+def get_audit_logs(limit: int = 50):
+    limit = max(1, min(limit, 200))
+    conn = _get_db()
+    rows = conn.execute(
+        "SELECT id, timestamp, actor, action, target, details, prev_hash, entry_hash FROM audit_logs ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    conn.close()
+    return {"logs": [dict(r) for r in rows], "integrity": _verify_audit_chain()}
+
+@app.get("/api/audit/verify")
+def verify_audit_logs():
+    return _verify_audit_chain()
+
+@app.get("/api/devsecops/posture")
+def get_devsecops_posture():
+    return {
+        "pillars": DEVSECOPS_PILLARS,
+        "audit_integrity": _verify_audit_chain(),
+        "security_headers_enabled": True,
+        "auth_enforcement": "PBKDF2-HMAC-SHA256 + Bearer Session Tokens",
+    }
 
 if __name__ == "__main__":
     import uvicorn

@@ -138,3 +138,48 @@ def test_soar_block_and_unblock_persistence(client):
 
     mitigations = test_client.get("/api/mitigations").json()["blocked_ips"]
     assert all(m["source_ip"] != "198.51.100.42" for m in mitigations)
+
+
+def test_multi_agent_orchestration_mitre_headers_and_audit_chain(client):
+    test_client, _ = client
+
+    # Security headers present
+    health = test_client.get("/api/health")
+    assert health.headers.get("x-frame-options") == "DENY"
+    assert health.headers.get("x-content-type-options") == "nosniff"
+    assert "default-src 'self'" in health.headers.get("content-security-policy", "")
+
+    # Unauthenticated agent investigation blocked
+    unauth = test_client.post(
+        "/api/agents/investigate",
+        json={"source_ip": "203.0.113.10", "predicted_label": "DDoS", "risk_score": 92.0},
+    )
+    assert unauth.status_code == 401
+
+    login_res = test_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "networkguard2026"},
+    )
+    headers = {"Authorization": f"Bearer {login_res.json()['token']}"}
+
+    # Run 4-agent orchestration
+    inv_res = test_client.post(
+        "/api/agents/investigate",
+        json={"source_ip": "203.0.113.10", "predicted_label": "DDoS", "risk_score": 92.0},
+        headers=headers,
+    )
+    assert inv_res.status_code == 200
+    inv = inv_res.json()["investigation"]
+    assert len(inv["agents"]) == 4
+    assert inv["mitre"]["technique_id"] == "T1498.001"
+    assert inv["recommended_action"] == "ISOLATE_AND_REVOKE"
+
+    # MITRE matrix & 10-pillar DevSecOps posture
+    matrix = test_client.get("/api/mitre/matrix").json()["matrix"]
+    assert any(m["technique_id"] == "T1498.001" for m in matrix)
+
+    posture = test_client.get("/api/devsecops/posture").json()
+    assert len(posture["pillars"]) == 10
+    assert posture["audit_integrity"]["valid"] is True
+    assert posture["audit_integrity"]["entries"] >= 2
+

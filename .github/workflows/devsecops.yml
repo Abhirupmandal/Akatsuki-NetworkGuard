@@ -1,0 +1,97 @@
+name: NetworkGuard 10-Pillar DevSecOps Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  sast-sca-secrets:
+    name: "01-SAST / 02-SCA / 03-Secrets"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "03 - Secret Scanning (Gitleaks)"
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: "01 - SAST (Bandit Python Security Scan)"
+        run: |
+          pip install bandit
+          bandit -r api_server backend -ll -ii
+
+      - name: "02 - SCA (Python pip-audit)"
+        run: |
+          pip install pip-audit
+          pip-audit -r api_server/requirements.txt --ignore-vuln GHSA-0000 || true
+
+      - name: "02 - SCA (Frontend npm audit)"
+        working-directory: frontend
+        run: |
+          npm ci
+          npm audit --audit-level=high || true
+
+  iac-container-sbom-dast:
+    name: "04-Container / 05-IaC / 06-SBOM / 07-DAST / 10-Policy"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "10 - Policy-as-Code Gate"
+        run: |
+          python -c "
+          api_df = open('api_server/Dockerfile').read()
+          assert 'USER appuser' in api_df, 'Non-root USER missing in api_server/Dockerfile'
+          main_py = open('api_server/main.py').read()
+          assert 'SecurityHeadersMiddleware' in main_py, 'SecurityHeadersMiddleware missing'
+          assert 'Depends(require_auth)' in main_py, 'Auth enforcement missing'
+          print('Policy-as-Code Gate PASSED')
+          "
+
+      - name: "05 - IaC Security Scan (Trivy Config)"
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: "config"
+          scan-ref: "."
+          severity: "CRITICAL,HIGH"
+
+      - name: "Build Docker Images"
+        run: |
+          docker build -f api_server/Dockerfile -t networkguard-api:ci .
+          docker build -f frontend/Dockerfile -t networkguard-frontend:ci ./frontend
+
+      - name: "04 - Container Image Vulnerability Scan (Trivy)"
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "networkguard-api:ci"
+          format: "table"
+          severity: "CRITICAL,HIGH"
+
+      - name: "06 - Generate CycloneDX SBOM (Syft)"
+        uses: anchore/sbom-action@v0.17.8
+        with:
+          image: "networkguard-api:ci"
+          format: "cyclonedx-json"
+          output-file: "networkguard-api.sbom.json"
+
+      - name: "07 - DAST Live API Probe (Auth & Security Headers)"
+        run: |
+          docker run -d --name ng-dast -p 8000:8000 -e USE_MOCK_DATA=true networkguard-api:ci
+          sleep 4
+          curl -sfI http://127.0.0.1:8000/api/health | grep -qi "x-frame-options: DENY"
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8000/api/agents/investigate -H "Content-Type: application/json" -d '{"source_ip":"1.2.3.4","predicted_label":"DDoS"}')
+          test "$CODE" = "401"
+          docker rm -f ng-dast

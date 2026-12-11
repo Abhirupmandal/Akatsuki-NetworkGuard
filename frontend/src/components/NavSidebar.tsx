@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { Shield, Activity, AlertTriangle, HelpCircle, TrendingUp, Zap, CheckSquare, LogOut, UserCircle } from 'lucide-react';
+import { Shield, Activity, AlertTriangle, HelpCircle, TrendingUp, Zap, CheckSquare, LogOut, UserCircle, Bot } from 'lucide-react';
 import { cn } from '../lib/utils';
 
 const navItems = [
@@ -11,6 +11,7 @@ const navItems = [
   { path: '/trends', label: 'Trends', icon: TrendingUp },
   { path: '/acceleration', label: 'Acceleration Proof', icon: Zap },
   { path: '/validation', label: 'Validation', icon: CheckSquare },
+  { path: '/soc-agents', label: 'SOC Agents & MITRE', icon: Bot },
 ];
 
 interface NavSidebarProps {

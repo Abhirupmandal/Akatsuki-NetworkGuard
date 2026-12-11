@@ -8,6 +8,7 @@ import { Explainability } from './pages/Explainability';
 import { Trends } from './pages/Trends';
 import { AccelerationProof } from './pages/AccelerationProof';
 import { Validation } from './pages/Validation';
+import { SocAgents } from './pages/SocAgents';
 import { Login } from './pages/Login';
 import { getApiUrl, getAuthHeaders } from './config';
 
@@ -55,6 +56,7 @@ function App() {
             <Route path="/trends" element={<Trends />} />
             <Route path="/acceleration" element={<AccelerationProof />} />
             <Route path="/validation" element={<Validation />} />
+            <Route path="/soc-agents" element={<SocAgents />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>
