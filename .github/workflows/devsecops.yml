@@ -52,7 +52,7 @@ jobs:
 
       - name: "10 - Policy-as-Code Gate"
         run: |
-          python -c "
+          python3 -c "
           api_df = open('api_server/Dockerfile').read()
           assert 'USER appuser' in api_df, 'Non-root USER missing in api_server/Dockerfile'
           main_py = open('api_server/main.py').read()
@@ -90,7 +90,9 @@ jobs:
       - name: "07 - DAST Live API Probe (Auth & Security Headers)"
         run: |
           docker run -d --name ng-dast -p 8000:8000 -e USE_MOCK_DATA=true networkguard-api:ci
-          sleep 4
+          for i in $(seq 1 20); do
+            curl -sf http://127.0.0.1:8000/api/health && break || sleep 1
+          done
           curl -sfI http://127.0.0.1:8000/api/health | grep -qi "x-frame-options: DENY"
           CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8000/api/agents/investigate -H "Content-Type: application/json" -d '{"source_ip":"1.2.3.4","predicted_label":"DDoS"}')
           test "$CODE" = "401"
