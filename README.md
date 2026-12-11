@@ -435,6 +435,39 @@ No `.env` file is required. The API server runs in **mock-data mode** by default
 
 ### 23. Reference Links
 - [NVIDIA RAPIDS cuML Documentation](https://docs.rapids.ai/)
-- [FastAPI Framework Web docs](https://fastapi.tiolo.org/)
+- [FastAPI Framework Web docs](https://fastapi.tiangolo.com/)
 - [Scapy Packet Sniffing Library](https://scapy.net/)
+
+---
+
+### 24. Industry Capstone Architecture & Upgrades
+
+#### A. 8-Agent Hierarchical DAG & Consensus SOC (`api_server/soc_agents.py`)
+- **Stage 1 (Parallel Fan-Out):** `TriageAgent`, `MitreIntelAgent` (MITRE ATT&CK v15 + D3FEND), `ThreatHuntAgent` (cross-flow pivot hunting), `AdversarialAgent` (±20% evasion resilience probe).
+- **Stage 2 (Convergence & Governance):** `ForensicAgent`, `ComplianceAgent` (NIST CSF 2.0 & ISO 27001).
+- **Stage 3 (Consensus Arbitration):** `ConsensusJudgeAgent` (weighted quorum voting & dissent detection).
+- **Stage 4 (SOAR Execution):** `ResponderAgent` (authorized playbook + Sigma YAML / Suricata IDS rule synthesis via `api_server/soc_graph.py`).
+
+#### B. Attack Graph, Blast Radius & Real-Time WebSocket
+- `GET /api/graph/topology` & `POST /api/graph/blast-radius`: multi-hop BFS reachability & what-if quarantine impact.
+- `WS /ws/soc-stream`: live WebSocket telemetry stream.
+
+#### C. Multi-Role RBAC & Non-Technical Client Portal
+- **Client User** (`client` / `client2026`): lands on **My Network Health** (`/my-network`) with plain-English safety status (`SAFE`, `CAUTION`, `AT_RISK`) and escalates suspicious connections via `POST /api/tickets`.
+- **Tier-1 Analyst** (`analyst` / `analyst2026`): investigates tickets with the 8-Agent DAG and dismisses false positives or escalates to Admin.
+- **Tier-3 Operator / Admin** (`admin` / `networkguard2026`): approves final quarantine (`ISOLATE`), manages user roles (`/team`), and verifies the SHA-256 audit ledger.
+
+#### D. 10-Pillar DevSecOps & Automated Testing
+- **CI/CD:** `.github/workflows/ci.yml` and `.github/workflows/devsecops.yml` (Bandit SAST, `pip-audit`/`npm audit` SCA, Gitleaks, Trivy container & IaC scans, Syft CycloneDX SBOM, live DAST probe, `SecurityHeadersMiddleware` + non-root `USER appuser`, SHA-256 hash-chained `audit_logs`, and Policy-as-Code gate).
+- **Run Tests:**
+  ```powershell
+  api_server\venv\Scripts\python.exe -m pytest -v tests/test_api.py
+  pytest -v tests/test_ml_pipeline.py
+  cd frontend; npm run build
+  ```
+- **Run with Docker Compose:**
+  ```powershell
+  docker compose up --build
+  ```
+
 
