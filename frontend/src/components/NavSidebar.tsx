@@ -23,7 +23,13 @@ interface NavSidebarProps {
 export const NavSidebar: React.FC<NavSidebarProps> = ({ onLogout }) => {
   const username = localStorage.getItem('auth_user') || 'operator';
   const role = localStorage.getItem('auth_role') || 'Analyst';
-  const navItems = allNavItems.filter(item => item.roles.includes(role));
+  const navItems = allNavItems
+    .filter(item => item.roles.includes(role))
+    .map(item =>
+      item.path === '/team' && role === 'Client User'
+        ? { ...item, label: 'My Profile' }
+        : item
+    );
 
   return (
     <div className="w-64 border-r border-border bg-background flex flex-col h-screen sticky top-0">

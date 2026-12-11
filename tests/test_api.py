@@ -285,6 +285,13 @@ def test_rbac_and_collaborative_ticket_workflow(client):
     assert res_iso.status_code == 200
     assert res_iso.json()["ticket"]["status"] == "ISOLATED"
 
+    # Client User cannot see internal usernames/roles or admin endpoints
+    assert test_client.get("/api/users", headers=c_hdr).status_code == 403
+    assert test_client.get("/api/audit/logs", headers=c_hdr).status_code == 403
+    c_tickets = test_client.get("/api/tickets", headers=c_hdr).json()["tickets"]
+    assert c_tickets[0]["assigned_analyst"] == "Security Team"
+    assert c_tickets[0]["resolved_by"] == "Security Operations"
+
     role_upd = test_client.put("/api/users/client/role", json={"role": "Tier-1 Analyst"}, headers=adm_hdr)
     assert role_upd.status_code == 200
     assert role_upd.json()["role"] == "Tier-1 Analyst"

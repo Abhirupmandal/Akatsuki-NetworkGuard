@@ -943,7 +943,7 @@ def get_agent_dag_topology():
     return {"stages": AGENT_DAG_TOPOLOGY, "total_agents": 8}
 
 @app.get("/api/agents/runs")
-def list_agent_investigations(limit: int = 20):
+def list_agent_investigations(limit: int = 20, session: dict = Depends(require_role("Tier-1 Analyst", "Tier-3 Operator"))):
     limit = max(1, min(limit, 100))
     conn = _get_db()
     rows = conn.execute(
@@ -975,7 +975,7 @@ def get_mitre_matrix():
     return {"matrix": matrix, "total_mapped_detections": sum(m["detections"] for m in matrix)}
 
 @app.get("/api/audit/logs")
-def get_audit_logs(limit: int = 50):
+def get_audit_logs(limit: int = 50, session: dict = Depends(require_role("Tier-1 Analyst", "Tier-3 Operator"))):
     limit = max(1, min(limit, 200))
     conn = _get_db()
     rows = conn.execute(
@@ -1269,8 +1269,25 @@ def list_incident_tickets(session: dict = Depends(require_auth)):
             "SELECT * FROM incident_tickets WHERE reported_by = ? ORDER BY id DESC",
             (session["username"],),
         ).fetchall()
-    else:
-        rows = conn.execute("SELECT * FROM incident_tickets ORDER BY id DESC").fetchall()
+        conn.close()
+        abstracted = []
+        for r in rows:
+            item = dict(r)
+            if item.get("assigned_analyst"):
+                item["assigned_analyst"] = "Security Team"
+            if item.get("resolved_by"):
+                item["resolved_by"] = "Security Operations"
+            if item.get("analyst_note"):
+                item["analyst_note"] = "Automated & analyst security review completed."
+            if item.get("resolution_note"):
+                item["resolution_note"] = (
+                    "Host isolated by Security Operations."
+                    if item.get("status") == "ISOLATED"
+                    else "Reviewed and cleared by Security Operations."
+                )
+            abstracted.append(item)
+        return {"tickets": abstracted}
+    rows = conn.execute("SELECT * FROM incident_tickets ORDER BY id DESC").fetchall()
     conn.close()
     return {"tickets": [dict(r) for r in rows]}
 

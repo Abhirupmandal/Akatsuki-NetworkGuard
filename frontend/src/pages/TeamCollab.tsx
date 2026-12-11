@@ -170,11 +170,13 @@ export const TeamCollab: React.FC = () => {
           <div className="flex items-center gap-2">
             <Users className="w-6 h-6 text-low" />
             <h1 className="text-2xl font-bold text-textMain tracking-tight">
-              Team Collaboration &amp; Role Profiles
+              {isAnalystOrAdmin ? 'Team Collaboration & Role Profiles' : 'My Profile & Security Requests'}
             </h1>
           </div>
           <p className="text-textMuted text-sm mt-1">
-            Client User → Tier-1 Analyst → Tier-3 Admin collaborative security workflow
+            {isAnalystOrAdmin
+              ? 'Client User → Tier-1 Analyst → Tier-3 Admin collaborative security workflow'
+              : 'Manage your profile and track the status of your reported security requests'}
           </p>
         </div>
       </header>
@@ -277,20 +279,27 @@ export const TeamCollab: React.FC = () => {
         </div>
       )}
 
-      {/* Collaborative Incident Queue */}
+      {/* Incident Queue (Abstracted for Client User) */}
       <section className="bg-surface border border-border rounded-xl p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-textMain flex items-center gap-2">
-            <Shield className="w-4 h-4 text-critical" /> Shared Incident Escalation Queue ({tickets.length})
+            <Shield className="w-4 h-4 text-critical" />{' '}
+            {isAnalystOrAdmin ? `Shared Incident Escalation Queue (${tickets.length})` : `My Security Requests (${tickets.length})`}
           </h2>
-          <span className="text-xs font-mono text-textMuted">
-            1. Client Reports → 2. Analyst Runs 8-Agent DAG → 3. Admin Approves Isolation
-          </span>
+          {isAnalystOrAdmin && (
+            <span className="text-xs font-mono text-textMuted">
+              1. Client Reports → 2. Analyst Runs 8-Agent DAG → 3. Admin Approves Isolation
+            </span>
+          )}
         </div>
 
         {tickets.length === 0 ? (
           <div className="text-center py-8 text-textMuted text-sm">
-            No incident tickets yet. Clients can escalate suspicious connections from <strong>My Network Health</strong>.
+            {isAnalystOrAdmin ? (
+              <>No incident tickets yet. Clients can escalate suspicious connections from <strong>My Network Health</strong>.</>
+            ) : (
+              <>You have not reported any security requests yet. Use <strong>My Network Health</strong> to report suspicious activity.</>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -309,17 +318,21 @@ export const TeamCollab: React.FC = () => {
                       {t.status}
                     </span>
                   </div>
-                  <p className="text-xs text-textMuted">
-                    Reported by <span className="text-textMain font-mono">{t.reported_by}</span> ({t.reporter_role}) — "{t.user_note}"
-                  </p>
+                  {isAnalystOrAdmin ? (
+                    <p className="text-xs text-textMuted">
+                      Reported by <span className="text-textMain font-mono">{t.reported_by}</span> ({t.reporter_role}) — "{t.user_note}"
+                    </p>
+                  ) : (
+                    <p className="text-xs text-textMuted">"{t.user_note}"</p>
+                  )}
                   {t.analyst_note && (
                     <p className="text-xs text-low font-mono">
-                      Analyst ({t.assigned_analyst}): {t.analyst_note} [{t.investigation_id}]
+                      {isAnalystOrAdmin ? `Analyst (${t.assigned_analyst}): ${t.analyst_note} [${t.investigation_id}]` : `Security Team: ${t.analyst_note}`}
                     </p>
                   )}
                   {t.resolution_note && (
                     <p className="text-xs text-benign font-mono">
-                      Resolution ({t.resolved_by}): {t.resolution_note}
+                      {isAnalystOrAdmin ? `Resolution (${t.resolved_by}): ${t.resolution_note}` : `Status Update: ${t.resolution_note}`}
                     </p>
                   )}
                 </div>

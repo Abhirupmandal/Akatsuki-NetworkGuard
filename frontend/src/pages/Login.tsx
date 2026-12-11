@@ -290,8 +290,8 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
         <div className="mt-5 border-t border-border/50 pt-4 text-center">
           <p className="text-[10px] font-mono text-textMuted uppercase">
             {mode === 'signin'
-              ? 'Demo: admin/networkguard2026 · analyst/analyst2026 · client/client2026'
-              : 'Admins (Tier-3 Operator) can promote roles in Team & Profiles'}
+              ? 'Zero-Trust Operator & Client Portal'
+              : 'Select your role to provision access'}
           </p>
         </div>
       </motion.div>
